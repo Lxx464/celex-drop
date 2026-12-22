@@ -1,4 +1,4 @@
-# Celex Drop — v0.4.0 (Lightweight)
+# Celex Drop — v0.4.1 (Lightweight)
 
 Kompakte, lokal betriebene Dateitransfer-App für ein Docker-fähiges NAS oder einen Linux-Server. Keine Cloud-API, keine externe Datenbank und keine npm-Laufzeitabhängigkeiten. Das finale Multistage-Image enthält nur die Node-Runtime (kein npm, Yarn oder Build-Tooling), die App und minimale Alpine-Laufzeitbibliotheken. Der Container hat ein standardmäßiges RAM-Limit von 128 MiB (`DROP_MEMORY_LIMIT`) und startet Node mit 32 MiB begrenztem V8-Old-Space und 1 MiB Semi-Space. Ein leichtgewichtiger BusyBox-Healthcheck ersetzt einen zusätzlichen Node-Prozess. Bei höherer Parallelität oder Speicherproblemen kann das RAM-Limit auf z. B. 192 MiB erhöht werden; nicht als Produktionsbenchmark für das NAS verstehen. Die Anwendung läuft in einem Docker-Container mit Node.js 24 und SQLite; Dateien liegen unter zufälligen IDs im eigenen Datenverzeichnis.
 
