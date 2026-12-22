@@ -1,0 +1,79 @@
+# Celex Drop
+
+A small, self-hosted file transfer service for computers, phones and NAS devices. Upload files, download them from your other devices, create expiring download links, or receive files through limited upload requests.
+
+**Early pilot — v0.1.1.** There are no third-party runtime npm dependencies. Public links are explicitly disabled by default. The dashboard currently uses German interface text and automatically follows the browser's light/dark appearance preference.
+
+[German setup and security guide](README.de.md)
+
+## Features
+
+- Private, password-protected single-admin dashboard
+- Streaming uploads, progress feedback and downloads
+- Expiring, revocable download links and external upload requests
+- Per-request file-count/byte quotas, per-file and total storage limits
+- Automatic expiry and cleanup of temporary files
+- Responsive light and dark interface
+- A single small Docker service with built-in SQLite; no separate database
+
+## Quick start (private pilot)
+
+Requirements: Docker with Compose, a writable project directory and permission to build/run containers.
+
+```sh
+git clone https://github.com/Lxx464/celex-drop.git
+cd celex-drop
+umask 077
+mkdir -p data
+chmod 700 data
+cp .env.example .env
+chmod 600 .env
+id
+```
+
+Edit `.env`: set a unique, random admin password of at least 16 characters, and set `PUID`/`PGID` to the IDs of the account owning `data`. Keep `PUBLIC_LINKS_ENABLED=0` for the first run. Then:
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+Open <http://127.0.0.1:8787> on the host. For a remote home server, use an SSH tunnel from your computer:
+
+```sh
+ssh -N -L 8787:127.0.0.1:8787 user@nas.example.local
+```
+
+The default host port is loopback-only. Do not expose it directly to the internet.
+
+## Public links
+
+After verifying proxy routing and TLS, configure `APP_ORIGIN` as your private admin origin and `PUBLIC_ORIGIN` as your public HTTPS origin, then enable `PUBLIC_LINKS_ENABLED=1`. Keep the admin surface private or independently protected; a public reverse proxy should forward only `/share`, `/receive`, `/static/` and `/api/public/` for the public share origin. See the [security and deployment guide](README.de.md#3-sp%C3%A4ter-kontrollierter-%C3%B6ffentlicher-betrieb-nicht-bestandteil-der-pilotinstallation) for the required precautions. Do not enable public upload links until you have tested your access controls, upload limits, proxy timeouts and deployment behavior.
+
+Links are bearer capabilities: anyone possessing a valid link can exercise the associated permission until expiry or revocation. Tokens are stored hashed and carried in a URL fragment, not a query string. Revocation does not cancel a download already in flight or remove previously downloaded copies. Received files are untrusted; **there is no integrated malware scanner**. Scan before opening, and do not execute or unpack unknown files automatically. This pilot does not provide end-to-end encryption, at-rest encryption, multiple admin accounts, resumable uploads or a security audit. It is not a backup solution.
+
+## Resource defaults
+
+| Setting | Default |
+|---|---:|
+| Container memory limit | 128 MiB |
+| Parallel uploads | 2 |
+| Maximum file size | 200 MiB |
+| Storage quota | 2 GiB |
+| Maximum stored files | 2,000 |
+
+A development load test with two simultaneous 200 MiB uploads reached approximately 80 MiB of process RSS; results vary by host and are not directly comparable to Docker memory statistics. See [benchmarks and operating notes](README.de.md).
+
+## Development
+
+Node.js 24.15+ (24.x). No `npm install` is needed for runtime or the integration tests.
+
+```sh
+npm test
+```
+
+The integration suite covers authentication, origin/CSRF checks, file limits, permissions, revocation and concurrent upload reservations. The optional browser smoke test requires Playwright and Chromium. Docker runtime and public network configuration must also be verified on the target host.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
