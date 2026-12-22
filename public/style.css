@@ -141,3 +141,18 @@ dialog::backdrop { background: #000b; }
 #shared-files { margin-top: 24px; }
 .file-download { margin: 0; }
 @media (max-width: 480px) { .link-field { flex-direction: column; } #selected-files .list-row, #shared-files .list-row { flex-wrap: nowrap; align-items: center; } #selected-files .actions, #shared-files .actions { padding-left: 0; flex-basis: auto; } #transfer-result { padding: 16px; } }
+
+/* Send / request mode and locally generated handoff codes. */
+.mode-switch { display: inline-flex; gap: 4px; background: var(--surface); border: 1px solid var(--line); padding: 3px; border-radius: var(--r-pill); margin-bottom: 20px; }
+.mode-switch button { min-height: 32px; border-color: transparent; padding: 6px 16px; }
+.mode-switch button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+#paste-files { min-height: 36px; margin-top: 0; }
+.qr-panel { margin: 16px 0; text-align: center; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-md); }
+.qr-panel canvas { display: block; max-width: 100%; height: auto; margin: 0 auto 12px; image-rendering: pixelated; background: #fff; }
+.request-panel { margin-top: 24px; padding: 24px; border: 1px solid var(--line-hard); border-radius: var(--r-lg); background: var(--surface); }
+.request-panel #request-drop-limit { margin-top: 16px; }
+.request-panel #new-request-drop { margin-top: 12px; }
+#collection-controls { margin: 16px 0; }
+.collection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#collection-empty { margin: 24px 0; }
+@media (max-width: 480px) { .request-panel { padding: 16px; } .request-panel #open-collection { width: 100%; } .mode-switch button { min-height: 40px; } }

@@ -2,7 +2,7 @@ import http from 'node:http';
 import { createHash, randomBytes, randomUUID, scryptSync, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, existsSync, readdirSync, unlinkSync, renameSync, statSync, createReadStream, createWriteStream } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, readdirSync, unlinkSync, renameSync, statSync, createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Transform, Readable } from 'node:stream';
 import { crc32 } from 'node:zlib';
@@ -27,9 +27,13 @@ const APP = origin(env.APP_ORIGIN || 'http://127.0.0.1:8787', 'APP_ORIGIN');
 const PUBLIC = env.PUBLIC_LINKS_ENABLED === '1' ? origin(env.PUBLIC_ORIGIN || '', 'PUBLIC_ORIGIN') : null;
 // An open inbox is opt-in and independent from token-based links.
 const INBOX = env.PUBLIC_INBOX_ENABLED === '1' ? origin(env.PUBLIC_ORIGIN || APP.origin, 'PUBLIC_ORIGIN') : null;
-if ((env.ADMIN_PASSWORD || '').length < 16 || (env.ADMIN_PASSWORD || '').length > 256) throw new Error('ADMIN_PASSWORD must be 16–256 chars');
+const minAdminPassword = intEnv('ADMIN_PASSWORD_MIN_LENGTH',16,8,256);
+const adminPassword = env.ADMIN_PASSWORD_FILE ? readFileSync(env.ADMIN_PASSWORD_FILE,'utf8') : (env.ADMIN_PASSWORD || '');
+const passwordLength = Array.from(adminPassword).length;
+if (passwordLength < minAdminPassword || passwordLength > 256) throw new Error(`ADMIN_PASSWORD must be ${minAdminPassword}–256 chars`);
+if(minAdminPassword<16) console.warn('Warning: the administrator configured a reduced password length requirement.');
 const salt = randomBytes(32);
-const passwordHash = scryptSync(env.ADMIN_PASSWORD, salt, 32);
+const passwordHash = scryptSync(adminPassword, salt, 32);
 const scryptAsync = promisify(scrypt);
 const maxFile = intEnv('MAX_FILE_BYTES', 200 * 1024 ** 2, 1, 10 * 1024 ** 3);
 const maxStorage = intEnv('MAX_STORAGE_BYTES', 2 * 1024 ** 3, maxFile, 1024 ** 4);
@@ -48,6 +52,7 @@ CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, name TEXT NOT NULL, bytes 
 CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('share','request')), file_id TEXT REFERENCES files(id) ON DELETE CASCADE,
  label TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, max_files INTEGER NOT NULL DEFAULT 0, max_bytes INTEGER NOT NULL DEFAULT 0, used_files INTEGER NOT NULL DEFAULT 0, used_bytes INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS transfers(grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE, hours INTEGER NOT NULL, finalized INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS public_requests(upload_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE, collect_id TEXT UNIQUE NOT NULL REFERENCES grants(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS file_expiry ON files(expires);
 CREATE INDEX IF NOT EXISTS file_source ON files(source);`);
 const now = () => Date.now();
@@ -158,7 +163,7 @@ async function upload(req, grant=null, inbox=false) {
     if(actual!==bytes) fail(400,'Incomplete upload.');
     if(grant){
       const current=db.prepare('SELECT * FROM grants WHERE id=? AND revoked=0 AND expires>?').get(grant.id,now());
-      if(!current||(inbox&&db.prepare('SELECT finalized FROM transfers WHERE grant_id=?').get(grant.id)?.finalized!==0)||current.used_files+1>current.max_files||current.used_bytes+bytes>current.max_bytes) fail(409,'Upload link is no longer available.');
+      if(!current||(inbox&&grant.kind==='share'&&db.prepare('SELECT finalized FROM transfers WHERE grant_id=?').get(grant.id)?.finalized!==0)||(inbox&&grant.kind==='request'&&!openPublicRequest(grant.id))||current.used_files+1>current.max_files||current.used_bytes+bytes>current.max_bytes) fail(409,'Upload link is no longer available.');
     }
     renameSync(part,blobPath(id)); moved=true;
     db.exec('BEGIN IMMEDIATE');
@@ -176,6 +181,14 @@ async function upload(req, grant=null, inbox=false) {
     if(inbox){inboxActiveUploads--;inboxReservedBytes-=bytes;}
     if(p){p.files--;p.bytes-=bytes;if(!p.files)pending.delete(grant.id);}
   }
+}
+function publicRequestByUpload(id) { return db.prepare('SELECT * FROM public_requests WHERE upload_id=?').get(id); }
+function publicRequestByCollection(id) { return db.prepare('SELECT * FROM public_requests WHERE collect_id=?').get(id); }
+function openPublicRequest(uploadId) {
+  return Boolean(INBOX && db.prepare('SELECT 1 FROM public_requests r JOIN grants u ON u.id=r.upload_id JOIN grants c ON c.id=r.collect_id WHERE r.upload_id=? AND u.revoked=0 AND c.revoked=0 AND u.expires>? AND c.expires>?').get(uploadId,now(),now()));
+}
+function requestFiles(r) {
+  return db.prepare('SELECT * FROM files WHERE source=? AND expires>? ORDER BY created,id').all('inbox:'+r.upload_id,now());
 }
 function transferFiles(g) {
   const t=db.prepare('SELECT finalized FROM transfers WHERE grant_id=?').get(g.id);
@@ -236,7 +249,7 @@ async function downloadZip(res,files) {
   res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="Celex-Drop.zip"'});
   await pipeline(Readable.from(zipStream(entries),{objectMode:false}),res);
 }
-const staticFiles=new Map([['/static/app.js',['app.js','text/javascript; charset=utf-8']],['/static/style.css',['style.css','text/css; charset=utf-8']],['/static/icon.svg',['icon.svg','image/svg+xml']],
+const staticFiles=new Map([['/static/vendor/qrcode.mjs',['vendor/qrcode.mjs','text/javascript; charset=utf-8']],['/static/vendor/qrcode-LICENSE.txt',['vendor/qrcode-LICENSE.txt','text/plain; charset=utf-8']],['/static/app.js',['app.js','text/javascript; charset=utf-8']],['/static/style.css',['style.css','text/css; charset=utf-8']],['/static/icon.svg',['icon.svg','image/svg+xml']],
   ...['inter-brand-regular.woff2','inter-brand-bold.woff2','martian-mono-875.woff2'].map(name=>[`/static/fonts/${name}`,[`fonts/${name}`,'font/woff2']]),
   ...['OFL-inter.txt','OFL-martian-mono.txt'].map(name=>[`/static/fonts/${name}`,[`fonts/${name}`,'text/plain; charset=utf-8']])]);
 function staticResponse(res,name,type) { res.writeHead(200,{'Content-Type':type});createReadStream(path.join(root,'public',name)).on('error',()=>res.destroy()).pipe(res); }
@@ -252,6 +265,23 @@ const server=http.createServer(async(req,res)=>{
     if(p==='/api/inbox'||p.startsWith('/api/inbox/')) {
       matchHost(req,INBOX);
       if(method==='GET'&&p==='/api/inbox') return json(res,200,{maxFile:PUBLIC?Math.min(maxInboxFile,maxTransfer):maxInboxFile,retentionHours:24,adminAtSameOrigin:INBOX.host===APP.host,...(PUBLIC?{sharing:true,maxTransfer,maxFiles:transferFileLimit}:{})});
+      if(method==='POST'&&p==='/api/inbox/request') {
+        sameOrigin(req,INBOX);if(!PUBLIC)fail(404,'Sharing is disabled.');throttle('transfer-create',15,60000);
+        const b=await bodyJson(req),hours=bounded(b.hours,1,24,'Expiry');
+        const label=typeof b.label==='string'?b.label.trim():'';
+        if(label.length>100||/[\x00-\x1f\x7f]/.test(label))fail(400,'Enter a valid name.');
+        if(activeGrantCount()+2>100||db.prepare('SELECT COUNT(*) AS n FROM public_requests r JOIN grants c ON c.id=r.collect_id WHERE c.revoked=0 AND c.expires>?').get(now()).n>=10)fail(429,'Too many active file requests.');
+        const uploadSecret=token(),collectSecret=token(),uploadId=randomUUID(),collectId=randomUUID(),created=now(),expires=created+hours*3600000;
+        db.exec('BEGIN IMMEDIATE');
+        try{
+          const insert=db.prepare('INSERT INTO grants(id,hash,kind,label,created,expires,max_files,max_bytes) VALUES(?,?,?,?,?,?,?,?)');
+          insert.run(uploadId,hash(uploadSecret),'request',label||'File request',created,expires,transferFileLimit,maxTransfer);
+          insert.run(collectId,hash(collectSecret),'share',label||'File request',created,expires,0,0);
+          db.prepare('INSERT INTO public_requests VALUES (?,?)').run(uploadId,collectId);
+          db.exec('COMMIT');
+        }catch(e){db.exec('ROLLBACK');throw e;}
+        return json(res,201,{uploadLink:`${PUBLIC.origin}/receive#${uploadSecret}`,collectionLink:`${PUBLIC.origin}/share#${collectSecret}`,expires});
+      }
       if(method==='POST'&&p==='/api/inbox/transfer') {
         sameOrigin(req,INBOX);if(!PUBLIC)fail(404,'Sharing is disabled.');throttle('transfer-create',15,60000);
         const b=await bodyJson(req),hours=bounded(b.hours,1,24,'Expiry');
@@ -305,8 +335,9 @@ const server=http.createServer(async(req,res)=>{
       if(method==='GET'&&p==='/api/public/share') {
         const g=grantOr404(bearer(req),'share');
         if(!g.file_id){
-          const files=transferFiles(g).map(({id,name,bytes})=>({id,name,bytes}));
-          return json(res,200,{name:files.length===1?files[0].name:`${files.length} files`,files,bytes:files.reduce((n,f)=>n+f.bytes,0),expires:g.expires});
+          const request=publicRequestByCollection(g.id);
+          const files=(request?requestFiles(request):transferFiles(g)).map(({id,name,bytes})=>({id,name,bytes}));
+          return json(res,200,{name:request?g.label:files.length===1?files[0].name:`${files.length} files`,files,bytes:files.reduce((n,f)=>n+f.bytes,0),expires:g.expires,...(request?{collection:true,accepting:openPublicRequest(request.upload_id)}:{})});
         }
         const f=getFile(g.file_id);if(!f)fail(404,'File unavailable.');return json(res,200,{name:f.name,bytes:f.bytes,expires:Math.min(f.expires,g.expires)});
       }
@@ -314,13 +345,26 @@ const server=http.createServer(async(req,res)=>{
         sameOrigin(req,PUBLIC);if(req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded')fail(415,'Invalid request.');
         const params=new URLSearchParams(await readBody(req,256)),g=grantOr404(params.get('token'),'share');
         if(g.file_id)return download(res,getFile(g.file_id));
-        const files=transferFiles(g);
+        const request=publicRequestByCollection(g.id);const files=request?requestFiles(request):transferFiles(g);
+        if(!files.length)fail(404,'Files unavailable.');
         if(params.get('file')==='all')return await downloadZip(res,files);
         const f=files.find(f=>f.id===params.get('file'))||(files.length===1&&!params.has('file')?files[0]:null);
         return download(res,f);
       }
-      if(method==='GET'&&p==='/api/public/request') { const g=grantOr404(bearer(req),'request'); return json(res,200,{label:g.label,expires:g.expires,remainingFiles:Math.max(0,g.max_files-g.used_files),remainingBytes:Math.max(0,g.max_bytes-g.used_bytes),maxFile}); }
-      if(method==='POST'&&p==='/api/public/upload') { sameOrigin(req,PUBLIC); const g=grantOr404(bearer(req),'request'); throttle('upload:'+g.id,30,60000); return json(res,201,await upload(req,g)); }
+      if(method==='POST'&&p==='/api/public/collect/close') {
+        sameOrigin(req,PUBLIC);const g=grantOr404(bearer(req),'share'),r=publicRequestByCollection(g.id);if(!r)fail(404,'Not found.');
+        db.prepare('UPDATE grants SET revoked=1 WHERE id=?').run(r.upload_id);return json(res,200,{ok:true});
+      }
+      if(method==='GET'&&p==='/api/public/request') {
+        const g=grantOr404(bearer(req),'request'),r=publicRequestByUpload(g.id);
+        if(r&&!openPublicRequest(g.id))fail(404,'This request is closed.');
+        return json(res,200,{label:g.label,expires:g.expires,remainingFiles:Math.max(0,g.max_files-g.used_files),remainingBytes:Math.max(0,g.max_bytes-g.used_bytes),maxFile:r?Math.min(maxInboxFile,maxTransfer):maxFile});
+      }
+      if(method==='POST'&&p==='/api/public/upload') {
+        sameOrigin(req,PUBLIC);const g=grantOr404(bearer(req),'request'),r=publicRequestByUpload(g.id);
+        if(r&&!openPublicRequest(g.id))fail(404,'This request is closed.');
+        throttle(r?'inbox':'upload:'+g.id,30,60000);return json(res,201,await upload(req,g,Boolean(r)));
+      }
       fail(404,'Not found.');
     }
     matchHost(req,APP);
@@ -328,7 +372,7 @@ const server=http.createServer(async(req,res)=>{
     if(method==='POST'&&p==='/api/login') {
       sameOrigin(req,APP);throttle('login',15,60000);
       const b=await bodyJson(req);const password=typeof b.password==='string'?b.password:'';
-      if(password.length>256)fail(400,'Invalid input.');if(activeLogins>=1)fail(429,'Try again later.');
+      if(Array.from(password).length>256)fail(400,'Invalid input.');if(activeLogins>=1)fail(429,'Try again later.');
       activeLogins++;let candidate;try{candidate=await scryptAsync(password,salt,32);}finally{activeLogins--;}
       if(!timingSafeEqual(candidate,passwordHash)) fail(401,'Incorrect password.');
       if(sessions.size>=64)fail(429,'Too many active sessions.');const t=token(), csrf=token();sessions.set(hash(t),{csrf,expires:now()+12*3600000});setCookie(res,t,43200);return json(res,200,{csrf});
