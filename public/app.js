@@ -32,9 +32,91 @@ function uploadQueue({list,input,zone,endpoint,headers,canUpload,after}){
 }
 function row(icon,heading,meta,buttons=[]){const r=mk('div','list-row'),info=mk('div','row-info'),actions=mk('div','actions');info.append(mk('strong','',heading),mk('div','row-meta',meta));r.append(mk('div','file-icon',icon),info);if(buttons.length){actions.append(...buttons);r.append(actions);}return r;}
 const publicRoute=location.pathname==='/share'||location.pathname==='/receive';
+function mountQR(button,panel,input) {
+  const canvas=panel.querySelector('canvas');let run=0;
+  function reset(){run++;show(panel,false);button.textContent='Show QR code';button.disabled=false;canvas.width=0;canvas.height=0;}
+  button.addEventListener('click',async()=>{
+    if(!panel.classList.contains('hidden')){reset();return;}
+    const current=++run,url=input.value;if(!url)return;
+    button.disabled=true;
+    try{
+      const {default:qrcode}=await import('/static/vendor/qrcode.mjs');
+      if(current!==run||input.value!==url)return;
+      const qr=qrcode(0,'M');qr.addData(url,'Byte');qr.make();
+      const n=qr.getModuleCount(),scale=5;canvas.width=canvas.height=(n+8)*scale;
+      const ctx=canvas.getContext('2d');ctx.fillStyle='#FFFFFF';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#101010';
+      for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(qr.isDark(y,x))ctx.fillRect((x+4)*scale,(y+4)*scale,scale,scale);
+      show(panel);button.textContent='Hide QR code';
+    }catch{notice('Could not generate the QR code. Copy the link instead.',true);}
+    finally{if(current===run)button.disabled=false;}
+  });
+  return reset;
+}
+function mountPaste(button,onFiles,available) {
+  function textFile(text){return text?[new File([text],'clipboard.txt',{type:'text/plain'})]:[];}
+  document.addEventListener('paste',e=>{
+    if(!available()||e.target.closest?.('input:not([type=file]), textarea, [contenteditable=true]'))return;
+    if(!e.clipboardData)return;
+    const files=[...e.clipboardData.files];
+    const added=files.length?files:textFile(e.clipboardData.getData('text/plain'));
+    if(added.length){e.preventDefault();onFiles(added);}
+  });
+  show(button);
+  button.addEventListener('click',async()=>{
+    if(!available())return;
+    button.disabled=true;
+    try{
+      let added=[];
+      if(navigator.clipboard?.read){
+        for(const item of await navigator.clipboard.read()){
+          const image=item.types.find(t=>['image/png','image/jpeg','image/webp','image/gif'].includes(t));
+          if(image){const blob=await item.getType(image);added.push(new File([blob],`clipboard.${image.split('/')[1].replace('jpeg','jpg')}`,{type:image}));}
+          else if(item.types.includes('text/plain'))added.push(...textFile(await (await item.getType('text/plain')).text()));
+        }
+      }else if(navigator.clipboard?.readText){added=textFile(await navigator.clipboard.readText());}
+      else throw new Error('Clipboard unavailable');
+      if(!available())return;
+      if(added.length)onFiles(added);else notice('Clipboard is empty or contains an unsupported format.',true);
+    }catch{notice('Clipboard access unavailable. Press Ctrl+V or Cmd+V to paste, or choose files.',true);}
+    finally{button.disabled=$('inbox-files').disabled;}
+  });
+}
+function requestDropUI(settings) {
+  const form=$('request-drop-form'),result=$('request-drop-result'),button=$('create-request-drop');
+  const upload=$('request-upload-url'),collection=$('request-collection-url');
+  const resetQR=mountQR($('show-request-qr'),$('request-qr'),upload);
+  $('request-drop-limit').textContent=`Up to ${settings.maxFiles} files · ${size(settings.maxTransfer)} total · stored until expiry`;
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();button.disabled=true;$('mode-send').disabled=true;
+    try{
+      const r=await api('/api/inbox/request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:$('request-drop-label').value,hours:Number($('request-drop-hours').value)})});
+      upload.value=r.uploadLink;collection.value=r.collectionLink;$('open-collection').href=r.collectionLink;
+      $('request-drop-meta').textContent=`Expires ${date(r.expires)}`;
+      show(form,false);show(result);$('copy-request-link').focus();
+    }catch(e){notice(e.message,true);}
+    finally{button.disabled=false;$('mode-send').disabled=false;}
+  });
+  $('copy-request-link').addEventListener('click',()=>copyValue(upload,$('copy-request-status')));
+  $('copy-collection-link').addEventListener('click',()=>copyValue(collection,$('copy-collection-status')));
+  $('new-request-drop').addEventListener('click',()=>{
+    upload.value=collection.value='';$('open-collection').href='#';$('copy-request-status').textContent=$('copy-collection-status').textContent='';
+    resetQR();form.reset();show(result,false);show(form);$('request-drop-label').focus();
+  });
+}
+function mountModes(settings){
+  show($('drop-modes'));requestDropUI(settings);
+  function mode(request){
+    $('mode-send').setAttribute('aria-pressed',String(!request));$('mode-request').setAttribute('aria-pressed',String(request));
+    show($('share-mode'),!request);show($('request-mode'),request);
+    $('inbox-title').textContent=request?'Request files':'Share files';
+    $('inbox-desc').textContent=request?'Create an upload link and collect files privately.':'Upload your files and share one download link.';
+  }
+  $('mode-send').addEventListener('click',()=>mode(false));$('mode-request').addEventListener('click',()=>mode(true));
+}
 function transferUI(settings) {
   const input=$('inbox-files'),zone=$('inbox-drop'),start=$('start-transfer'),list=$('selected-list');
   let files=[],busy=false,staging=null,failed=0;
+  const resetQR=mountQR($('show-transfer-qr'),$('transfer-qr'),$('transfer-url'));
   show($('transfer-settings'));
   function renderSelection(){
     const total=files.reduce((n,f)=>n+f.size,0);
@@ -45,17 +127,19 @@ function transferUI(settings) {
       list.append(row('↧',f.name,size(f.size),[remove]));
     }
     show($('selected-files'),files.length>0);
-    input.disabled=busy||Boolean(staging);$('clear-files').disabled=input.disabled;$('transfer-hours').disabled=input.disabled;
+    input.disabled=busy||Boolean(staging);$('mode-request').disabled=busy||Boolean(staging);$('paste-files').disabled=input.disabled;$('clear-files').disabled=input.disabled;$('transfer-hours').disabled=input.disabled;
     start.disabled=busy||(!staging&&!files.length);
     start.textContent=busy?'Uploading…':staging?'Retry creating link':'Create link';
   }
-  mountDrop(zone,input,added=>{
+  function addFiles(added){
     if(busy||staging)return;
     const valid=added.filter(f=>f.size>0&&f.size<=settings.maxFile);
     if(valid.length!==added.length)notice('Empty or oversized files were skipped.',true);
     if(files.length+valid.length>settings.maxFiles||[...files,...valid].reduce((n,f)=>n+f.size,0)>settings.maxTransfer){notice('The transfer exceeds the file count or total size limit.',true);return;}
     files.push(...valid);renderSelection();
-  });
+  }
+  mountDrop(zone,input,addFiles);
+  mountPaste($('paste-files'),addFiles,()=>!busy&&!staging&&!$('share-mode').classList.contains('hidden')&&!$('transfer-compose').classList.contains('hidden'));
   $('clear-files').addEventListener('click',()=>{files=[];renderSelection();});
   async function finish(){
     const result=await api('/api/inbox/transfer/finish',{method:'POST',headers:{Authorization:`Bearer ${staging}`}});
@@ -85,7 +169,7 @@ function transferUI(settings) {
     finally{busy=false;renderSelection();}
   });
   $('copy-transfer').addEventListener('click',()=>copyValue($('transfer-url'),$('transfer-copy-status')));
-  $('new-transfer').addEventListener('click',()=>{files=[];staging=null;failed=0;$('transfer-url').value='';$('transfer-copy-status').textContent='';$('inbox-list').replaceChildren();show($('transfer-result'),false);show($('transfer-compose'));renderSelection();input.focus();});
+  $('new-transfer').addEventListener('click',()=>{resetQR();files=[];staging=null;failed=0;$('transfer-url').value='';$('transfer-copy-status').textContent='';$('inbox-list').replaceChildren();show($('transfer-result'),false);show($('transfer-compose'));renderSelection();input.focus();});
   renderSelection();
 }
 async function copyValue(input,status){
@@ -97,7 +181,7 @@ if($('inbox-view')){
     const settings=await api('/api/inbox');
     $('inbox-limit').textContent=settings.sharing?`Max. ${size(settings.maxFile)} per file · ${size(settings.maxTransfer)} per transfer · ${settings.maxFiles} files`:`Max. ${size(settings.maxFile)} per file · Stored for ${settings.retentionHours} hours`;
     $('inbox-files').disabled=false;
-    if(settings.sharing)transferUI(settings);
+    if(settings.sharing){mountModes(settings);transferUI(settings);}
     else{
       $('inbox-title').textContent='Send files';$('inbox-desc').textContent='Files are delivered privately to the server owner.';
       uploadQueue({list:$('inbox-list'),input:$('inbox-files'),zone:$('inbox-drop'),endpoint:'/api/inbox/upload',headers:()=>({}),canUpload:file=>file.size>settings.maxFile?'File too large.':null});
@@ -113,7 +197,18 @@ if($('inbox-view')){
     if(!/^[A-Za-z0-9_-]{43}$/.test(secret))throw new Error('The link is incomplete.');
     await refreshPublic();show($('public-loading'),false);show($('public-content'));
     if(kind==='share'){
-      $('public-title').textContent=state.name;$('public-detail').textContent=`${size(state.bytes)} · Expires ${date(state.expires)}`;$('download-token').value=secret;show($('download-form'));
+      $('public-title').textContent=state.name;
+      $('public-detail').textContent=`${state.collection?`${state.files.length} ${state.files.length===1?'file':'files'} · `:''}${size(state.bytes)} · Expires ${date(state.expires)}`;
+      $('download-token').value=secret;show($('download-form'),!state.collection||state.files.length>0);
+      if(state.collection){
+        show($('collection-controls'));show($('collection-empty'),state.files.length===0);show($('close-collection'),state.accepting);
+        $('collection-state').textContent=state.accepting?'Accepting uploads':'Uploads closed';
+        $('refresh-collection').addEventListener('click',()=>location.reload());
+        $('close-collection').addEventListener('click',async()=>{
+          if(!confirm('Close this upload link? Received files will still be available until expiry.'))return;
+          $('close-collection').disabled=true;try{await api('/api/public/collect/close',{method:'POST',headers:h});location.reload();}catch(e){notice(e.message,true);$('close-collection').disabled=false;}
+        });
+      }
       if(state.files?.length>1){
         $('download-choice').disabled=false;$('download-choice').value='all';$('download-button').textContent='Download all (ZIP)';show($('shared-files'));
         for(const f of state.files){
@@ -122,7 +217,10 @@ if($('inbox-view')){
           const button=mk('button','','Download');button.type='submit';button.setAttribute('aria-label',`Download ${f.name}`);form.append(button);
           $('shared-files').append(row('↧',f.name,size(f.bytes),[form]));
         }
-      }else if(state.files?.length===1){$('download-choice').disabled=false;$('download-choice').value=state.files[0].id;}
+      }else if(state.files?.length===1){
+        $('download-choice').disabled=false;$('download-choice').value=state.files[0].id;
+        if(state.collection){show($('shared-files'));$('shared-files').append(row('↧',state.files[0].name,size(state.files[0].bytes)));}
+      }
     }
     else{
       $('public-title').textContent=state.label;$('public-detail').textContent=`Send files · Expires ${date(state.expires)}`;show($('public-upload'));

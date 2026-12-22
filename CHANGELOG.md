@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- Generate QR codes locally for download and upload-request links.
+- Add clipboard paste for files, images and plain text.
+- Add public Request Drop with separate upload-only and private collection links, expiry, refresh, downloads and closure.
+- Add an editor-free password helper and an explicit opt-in to a shorter admin password minimum.
+- Run CI on main and pull requests targeting main, cancelling superseded runs.
+- Add regression tests for new capabilities, access isolation and password configuration.
+
 ## 0.3.1
 
 - Remove the administration link from the public transfer page. The password-protected dashboard remains available directly at `/admin`.

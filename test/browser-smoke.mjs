@@ -27,10 +27,16 @@ try{
   const desktop=await browser.newContext({viewport:{width:1440,height:900},colorScheme:'dark',acceptDownloads:true});const page=await desktop.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base);await page.locator('#inbox-files').waitFor({state:'attached'});await page.getByText('Max.',{exact:false}).first().waitFor();await checkBrand(page);
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-inbox-desktop.png'),fullPage:true});
+  await page.evaluate(()=>{const data=new DataTransfer();data.setData('text/plain','Clipboard content');document.body.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));});
+  await page.locator('#selected-list').getByText('clipboard.txt',{exact:true}).waitFor();await page.getByRole('button',{name:'Remove clipboard.txt'}).click();
+  await page.evaluate(()=>{const data=new DataTransfer();data.items.add(new File([new Uint8Array([137,80,78,71])],'snapshot.png',{type:'image/png'}));document.body.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));});
+  await page.locator('#selected-list').getByText('snapshot.png',{exact:true}).waitFor();await page.getByRole('button',{name:'Remove snapshot.png'}).click();
   await page.locator('#inbox-files').setInputFiles([{name:'Inbox Test.txt',mimeType:'text/plain',buffer:Buffer.from('anonymous upload')},{name:'Second Test.txt',mimeType:'text/plain',buffer:Buffer.from('second file')}]);
   await page.locator('#selected-list').getByText('Second Test.txt',{exact:true}).waitFor();await page.locator('#transfer-hours').selectOption('6');
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-transfer-selection.png'),fullPage:true});
   await page.locator('#start-transfer').click();await page.locator('#transfer-result').waitFor({state:'visible'});const transfer=await page.locator('#transfer-url').inputValue();assert.match(transfer,/\/share#[A-Za-z0-9_-]{43}$/);
+  await page.locator('#show-transfer-qr').click();await page.locator('#transfer-qr canvas').waitFor({state:'visible'});
+  assert.equal(await page.locator('#transfer-qr canvas').evaluate(c=>c.width>100&&c.width===c.height&&c.getContext('2d').getImageData(0,0,1,1).data[0]===255),true);
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-transfer-result.png'),fullPage:true});
   assert.equal(await page.locator('a[href="/admin"]').count(),0);await page.goto(base+'/admin');await page.locator('#password').waitFor({state:'visible'});
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-admin-login.png'),fullPage:true});
@@ -47,5 +53,17 @@ try{
   await page.locator('#refresh').click();await page.locator('#file-list').getByText('Mobile Test.txt',{exact:true}).waitFor();
   if(process.env.SCREENSHOT_DIR){await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-desktop.png'),fullPage:true});await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-public-mobile.png'),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-dashboard-mobile.png'),fullPage:true});}
   assert.equal(await guestPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  const requestPage=await desktop.newPage();requestPage.on('pageerror',e=>errors.push(e.message));
+  await requestPage.goto(base);await requestPage.locator('#mode-request').click();await requestPage.locator('#request-drop-label').fill('Browser Request Test');await requestPage.locator('#create-request-drop').click();await requestPage.locator('#request-drop-result').waitFor({state:'visible'});
+  const sendLink=await requestPage.locator('#request-upload-url').inputValue(),collectLink=await requestPage.locator('#request-collection-url').inputValue();
+  assert.match(sendLink,/\/receive#/);assert.match(collectLink,/\/share#/);assert.notEqual(new URL(sendLink).hash,new URL(collectLink).hash);
+  await requestPage.locator('#show-request-qr').click();await requestPage.locator('#request-qr canvas').waitFor({state:'visible'});
+  if(process.env.SCREENSHOT_DIR)await requestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'request-drop.png'),fullPage:true});
+  const collectPage=await desktop.newPage();collectPage.on('pageerror',e=>errors.push(e.message));await collectPage.goto(collectLink);await collectPage.locator('#collection-empty').waitFor({state:'visible'});
+  await guestPage.goto(sendLink);await guestPage.getByRole('heading',{name:'Browser Request Test'}).waitFor();await guestPage.locator('#public-files').setInputFiles({name:'Requested.txt',mimeType:'text/plain',buffer:Buffer.from('Request Drop test')});await guestPage.getByText('✓ Requested.txt – uploaded').waitFor();
+  await collectPage.locator('#refresh-collection').click();await collectPage.getByText('Requested.txt',{exact:true}).waitFor();const [received]=await Promise.all([collectPage.waitForEvent('download'),collectPage.getByRole('button',{name:'Download file'}).click()]);assert.equal(readFileSync(await received.path(),'utf8'),'Request Drop test');
+  collectPage.once('dialog',d=>d.accept());await collectPage.locator('#close-collection').click();await collectPage.getByText('Uploads closed',{exact:true}).waitFor();
+  await guestPage.reload();await guestPage.getByText('Link is invalid, expired or revoked.',{exact:true}).waitFor();
+  assert.equal(await collectPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.deepEqual(errors,[]);console.log('Browser smoke test passed: desktop login/upload/share, mobile anonymous download/request upload, dashboard update, no horizontal overflow or page errors.');
 }finally{await browser?.close();child.kill();await new Promise(r=>child.once('exit',r));rmSync(data,{recursive:true,force:true});}

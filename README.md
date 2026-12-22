@@ -6,11 +6,14 @@
 
 Built for a small Linux server or NAS with Node.js, SQLite and plain HTML/CSS/JavaScript. No third-party runtime npm dependencies, external database, cloud API or build step for the frontend.
 
-**Current version: 0.3.1 (early release).** Public sharing is opt-in. The application is not independently security-audited.
+**Current version: 0.4.0 (early release).** Public sharing is opt-in. The application is not independently security-audited.
 
 ## Features
 
 - Multi-file transfers with one shareable download link
+- QR codes for opening transfer links on another device (generated locally)
+- Instant paste: add text, images and files from the clipboard before sharing
+- Request Drop: generate a sender-only upload link and a separate private collection link
 - Files available for 1, 6 or 24 hours; automatic expiry and cleanup
 - Individual downloads or a streamed ZIP archive (no second disk copy)
 - Password-protected administration at `/admin`: manage stored files, revoke links and create private upload requests
@@ -63,6 +66,12 @@ Then run `docker compose up -d --force-recreate`. The home page becomes the publ
 
 Public users can select up to 20 files, choose an expiry time, and receive a single download link. Files and links from unfinished transfers expire after one hour. Completed transfers cannot be changed by link recipients. The link is displayed once after the transfer is finalized; copy it before leaving.
 
+### Request Drop and QR codes
+
+Choose **Request files** to generate two independent links without an account. Send the upload link (or its QR code) to the sender and keep the collection link private. The sender can upload but cannot list or download files. The collection link allows downloads, ZIP downloads and closing the upload request. Both links expire together after 1, 6 or 24 hours. Save the collection link immediately: it cannot be recovered from the upload link, and anyone possessing it can access the received files.
+
+Use **Paste** or Ctrl/Cmd+V to add clipboard content to a transfer. Plain text becomes a text file. Clipboard access depends on browser permissions and HTTPS; the keyboard paste shortcut is an alternative. Nothing is uploaded until the user creates the transfer. QR codes are generated in the browser, without contacting any third-party service.
+
 ### Reverse proxy checklist
 
 - Forward to the configured loopback port (default `127.0.0.1:8787`). Preserve the original Host header. Use a private shared network if the proxy runs in a separate container.
@@ -86,7 +95,7 @@ Public users can select up to 20 files, choose an expiry time, and receive a sin
 | Public transfer size | min(public storage quota, 2 GiB) |
 | Public transfer expiry | 1–24 hours |
 
-Byte limits and the public quota are configurable in `.env`. Public upload attempts are limited to 30/minute globally; new transfers to 15/minute, with at most 10 unfinished transfers and 100 active links. These bounds are not a substitute for reverse proxy abuse protection. Empty files are not supported. Admin-created upload requests have separate per-link limits.
+Byte limits and the public quota are configurable in `.env`. Public upload attempts are limited to 30/minute globally; new transfers to 15/minute, with at most 10 unfinished transfers, 10 active public requests and 100 active links. These bounds are not a substitute for reverse proxy abuse protection. Empty files are not supported. Admin-created upload requests have separate per-link limits.
 
 ## Security and privacy
 
@@ -106,7 +115,15 @@ sh scripts/deploy.sh
 
 The script fast-forwards to `origin/main`, rejects tracked changes or a target that tracks `.env`/`data`, rebuilds the Compose service and waits for its health check. If native Git is unavailable, it can use an ephemeral `alpine/git` container. Review updates before deploying; no scheduler or webhook is installed.
 
-- Keep local `.env` and `data/` unchanged. The SQLite schema is updated additively on startup.
+To change the administrator password without an editor, run:
+
+```sh
+bash scripts/change-password.sh
+```
+
+The helper prompts twice without echoing the password, stores it in the private `data/.admin-password` file (mode 600), sets the local environment to read it, and recreates the container. Run it as the account owning the data directory (matching PUID). The default minimum is 16 characters. If deliberately opting into a weaker minimum of eight characters, run `bash scripts/change-password.sh --allow-short`. Protected administration should always use a strong unique password; arbitrary single-line characters are accepted. Do not copy the password into Git, logs or support screenshots. Treat backups of the data directory as containing credentials.
+
+- Keep local `.env` and `data/` unchanged during normal updates. The SQLite schema is updated additively on startup.
 - Run one application instance; sessions and pending upload reservations are process-local. Restarting signs administrators out but retains stored data and links.
 - Stop the container and back up the entire `data/` directory together if a temporary-data backup is needed. This is not a permanent file storage or backup service.
 - `docker compose down` stops the service without deleting bind-mounted data.
@@ -127,7 +144,7 @@ npx playwright install chromium
 node test/browser-smoke.mjs
 ```
 
-CI runs both suites. Tests cover authentication, origin checks, access isolation, transfer completion and expiry, ZIP structure, file and storage quotas, revocation and concurrent upload reservations. The browser test exercises desktop/mobile uploads and download flows. Always verify Docker and proxy behavior on the deployment host.
+CI runs both suites on pull requests targeting main and pushes to main; superseded runs are cancelled. Tests cover authentication, origin checks, access isolation, transfer completion and expiry, ZIP structure, file and storage quotas, revocation and concurrent upload reservations. The browser test exercises desktop/mobile uploads and download flows. Always verify Docker and proxy behavior on the deployment host.
 
 A v0.1.1 development benchmark with two simultaneous 200 MiB uploads reached approximately 80 MiB of process RSS; this is historical, not a v0.3.0 production measurement. Reproduce using `test/memory-benchmark.py`.
 
@@ -135,4 +152,4 @@ A v0.1.1 development benchmark with two simultaneous 200 MiB uploads reached app
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Inter and Martian Mono are bundled under their included SIL Open Font Licenses in `public/fonts/`. The Celex mark identifies the Celex project.
+MIT. See [LICENSE](LICENSE). Inter and Martian Mono are bundled under their included SIL Open Font Licenses in `public/fonts/`. The local QR module is [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator/tree/83b7e8fe3fddd3b0368dbafd6ce56995bd25e3c8) (MIT; license in `public/vendor/qrcode-LICENSE.txt`). The Celex mark identifies the Celex project.

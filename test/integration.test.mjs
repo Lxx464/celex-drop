@@ -1,7 +1,7 @@
 import {test,after,before} from 'node:test';
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
-import {mkdtempSync,rmSync,readdirSync} from 'node:fs';
+import {spawn,spawnSync} from 'node:child_process';
+import {mkdtempSync,rmSync,readdirSync,writeFileSync,readFileSync,mkdirSync,copyFileSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -9,7 +9,7 @@ import net from 'node:net';
 import http from 'node:http';
 const password='private-test-password-2026';
 async function freePort(){const s=net.createServer();return await new Promise((resolve,reject)=>{s.on('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});}
-async function start(enabled,concurrency=4,inbox=false){const port=await freePort(),base=`http://127.0.0.1:${port}`,data=mkdtempSync(path.join(tmpdir(),'celex-test-'));let log='';const child=spawn(process.execPath,['--max-old-space-size=32','--max-semi-space-size=1','server.mjs'],{env:{...process.env,PORT:String(port),HOST:'127.0.0.1',DATA_DIR:data,APP_ORIGIN:base,PUBLIC_LINKS_ENABLED:enabled?'1':'0',PUBLIC_INBOX_ENABLED:inbox?'1':'0',PUBLIC_ORIGIN:base,ADMIN_PASSWORD:password,MAX_FILE_BYTES:'32',MAX_STORAGE_BYTES:'100',MAX_CONCURRENT_UPLOADS:String(concurrency)},stdio:['ignore','pipe','pipe']});child.stdout.on('data',d=>log+=d);child.stderr.on('data',d=>log+=d);for(let i=0;i<100;i++){try{if((await fetch(base+'/health')).ok)return{base,data,child};}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,25));}child.kill();rmSync(data,{recursive:true,force:true});throw new Error('Server did not start: '+log);}
+async function start(enabled,concurrency=4,inbox=false,extra={}){const port=await freePort(),base=`http://127.0.0.1:${port}`,data=mkdtempSync(path.join(tmpdir(),'celex-test-'));let log='';const child=spawn(process.execPath,['--max-old-space-size=32','--max-semi-space-size=1','server.mjs'],{env:{...process.env,PORT:String(port),HOST:'127.0.0.1',DATA_DIR:data,APP_ORIGIN:base,PUBLIC_LINKS_ENABLED:enabled?'1':'0',PUBLIC_INBOX_ENABLED:inbox?'1':'0',PUBLIC_ORIGIN:base,ADMIN_PASSWORD:password,MAX_FILE_BYTES:'32',MAX_STORAGE_BYTES:'100',MAX_CONCURRENT_UPLOADS:String(concurrency),...extra},stdio:['ignore','pipe','pipe']});child.stdout.on('data',d=>log+=d);child.stderr.on('data',d=>log+=d);for(let i=0;i<100;i++){try{if((await fetch(base+'/health')).ok)return{base,data,child};}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,25));}child.kill();rmSync(data,{recursive:true,force:true});throw new Error('Server did not start: '+log);}
 async function stop(s){s.child.kill();await new Promise(r=>s.child.once('exit',r));rmSync(s.data,{recursive:true,force:true});}
 let svc,base,cookie,csrf,ownerFile,shareToken,requestToken,shareId,requestId;
 before(async()=>{svc=await start(true);base=svc.base;});after(async()=>{if(svc)await stop(svc);});
@@ -162,4 +162,94 @@ test('public transfer mode shares the existing public storage quota and admin re
     assert.equal((await fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+token}})).status,404);
     assert.equal((await fetch(b+'/api/inbox/transfer/finish',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+token}})).status,404);
   }finally{await stop(local);}
+});
+
+test('public Request Drop separates sender and private collection permissions, supports close and expiry',async()=>{
+  const local=await start(true,4,true);
+  try{
+    const b=local.base,headers={Origin:b,'Content-Type':'application/json'};
+    const create=(label='Project files',hours=6,origin=b)=>fetch(b+'/api/inbox/request',{method:'POST',headers:{...headers,Origin:origin},body:JSON.stringify({hours,label})});
+    const bearer=t=>({Authorization:'Bearer '+t});
+    const info=(p,t)=>fetch(b+'/api/public/'+p,{headers:bearer(t)});
+    const send=(t,name,contents)=>fetch(b+'/api/public/upload',{method:'POST',headers:{Origin:b,...bearer(t),'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(name)},body:contents});
+    const download=(t,file)=>fetch(b+'/api/public/download',{method:'POST',headers:{Origin:b,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:t,file})});
+    const close=(t,origin=b)=>fetch(b+'/api/public/collect/close',{method:'POST',headers:{Origin:origin,...bearer(t)}});
+    assert.equal((await create('x',25)).status,400);assert.equal((await create('x',1,'https://evil.example')).status,403);
+    const response=await create();assert.equal(response.status,201);const r=await response.json(),u=secretOf(r.uploadLink),c=secretOf(r.collectionLink);
+    assert.notEqual(u,c);assert.match(r.uploadLink,/\/receive#/);assert.match(r.collectionLink,/\/share#/);
+    assert.equal((await info('share',u)).status,404);assert.equal((await info('request',c)).status,404);
+    const empty=await (await info('share',c)).json();assert.deepEqual(empty.files,[]);assert.equal(empty.collection,true);assert.equal(empty.accepting,true);
+    assert.equal((await download(c,'all')).status,404);assert.equal((await send(c,'no.txt','bad')).status,404);
+    const f=await send(u,'one.txt','one');assert.equal(f.status,201);const first=await f.json();
+    assert.equal((await send(u,'two.txt','two')).status,201);
+    const separate=await (await create('Another request')).json(),other=secretOf(separate.uploadLink),otherC=secretOf(separate.collectionLink);
+    const file=await (await send(other,'other.txt','other')).json();
+    assert.equal((await download(c,file.id)).status,404);assert.equal((await download(otherC,first.id)).status,404);assert.equal((await download(u,first.id)).status,404);
+    const received=await (await info('share',c)).json();assert.equal(received.files.length,2);assert.equal(await (await download(c,first.id)).text(),'one');assert.equal((await download(c,'all')).headers.get('content-type'),'application/zip');
+    assert.equal((await close(u)).status,404);assert.equal((await close(c,'https://evil.example')).status,403);assert.equal((await close(c)).status,200);
+    assert.equal((await send(u,'late.txt','late')).status,404);assert.equal((await info('share',c).then(r=>r.json())).accepting,false);assert.equal(await (await download(c,first.id)).text(),'one');
+    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM grants WHERE hash=? OR hash=?").get(u,c).n,0);
+    const ids=db.prepare("SELECT upload_id,collect_id FROM public_requests JOIN grants ON grants.id=public_requests.collect_id WHERE label='Project files'").get();
+    assert.ok(db.prepare('SELECT * FROM files WHERE id=? AND source=?').get(first.id,'inbox:'+ids.upload_id));
+    db.prepare('UPDATE grants SET expires=? WHERE id=?').run(Date.now()-100,ids.collect_id);db.close();
+    assert.equal((await info('share',c)).status,404);assert.equal((await download(c,first.id)).status,404);
+  }finally{await stop(local);}
+});
+
+test('public Request Drop applies the existing anonymous quota and requires opt-in',async()=>{
+  const local=await start(true,4,true);
+  try{
+    const b=local.base,headers={Origin:b,'Content-Type':'application/json'};
+    const r=await fetch(b+'/api/inbox/request',{method:'POST',headers,body:'{"hours":1}'}).then(r=>r.json());
+    const u=secretOf(r.uploadLink);
+    const send=(n)=>fetch(b+'/api/public/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+u,'Content-Type':'application/octet-stream','X-File-Name':'file.bin'},body:'x'.repeat(n)});
+    assert.equal((await send(26)).status,413);
+    const uploads=await Promise.all([send(20),send(20)]);assert.equal(uploads.filter(r=>r.status===201).length,1);assert.equal(uploads.filter(r=>r.status===507).length,1);
+    const old=await fetch(b+'/api/inbox/upload',{method:'POST',headers:{Origin:b,'Content-Type':'application/octet-stream','X-File-Name':'file.bin'},body:'123456'});
+    assert.equal(old.status,507);
+  }finally{await stop(local);}
+  const disabled=await start(true);
+  try{assert.equal((await fetch(disabled.base+'/api/inbox/request',{method:'POST',headers:{Origin:disabled.base,'Content-Type':'application/json'},body:'{"hours":1}'})).status,404);}finally{await stop(disabled);}
+});
+
+test('administrator can opt into a shorter password from a private file; default remains strict',async()=>{
+  const d=mkdtempSync(path.join(tmpdir(),'celex-password-')),file=path.join(d,'password');const chosen="a'$#\\;b. 9";
+  writeFileSync(file,chosen,{mode:0o600});
+  try{
+    await assert.rejects(start(false,4,false,{ADMIN_PASSWORD_FILE:file,ADMIN_PASSWORD_MIN_LENGTH:'16'}),/ADMIN_PASSWORD must be 16/);
+    const local=await start(false,4,false,{ADMIN_PASSWORD_FILE:file,ADMIN_PASSWORD_MIN_LENGTH:'8'});
+    try{
+      const login=p=>fetch(local.base+'/api/login',{method:'POST',headers:{Origin:local.base,'Content-Type':'application/json'},body:JSON.stringify({password:p})});
+      assert.equal((await login(password)).status,401);assert.equal((await login(chosen)).status,200);
+      assert.equal((await fetch(local.base+'/static/.admin-password')).status,404);
+    }finally{await stop(local);}
+  }finally{rmSync(d,{recursive:true,force:true});}
+});
+
+test('QR module is local, usable and licensed',async()=>{
+  const r=await req('/static/vendor/qrcode.mjs');assert.equal(r.status,200);assert.match(r.headers.get('content-type'),/javascript/);
+  const {default:qrcode}=await import('../public/vendor/qrcode.mjs');const qr=qrcode(0,'M');qr.addData('https://drop.example.com/share#'+'a'.repeat(43),'Byte');qr.make();
+  assert.ok(qr.getModuleCount()>21);assert.equal(qr.isDark(0,0),true);assert.equal(qr.isDark(1,1),false);
+  assert.match(await req('/static/vendor/qrcode-LICENSE.txt').then(r=>r.text()),/MIT License/);
+});
+
+test('password helper accepts special characters without putting a password into .env',()=>{
+  const root=mkdtempSync(path.join(tmpdir(),'celex-password-helper-'));
+  try{
+    for(const dir of ['scripts','bin','data'])mkdirSync(path.join(root,dir));
+    copyFileSync('scripts/change-password.sh',path.join(root,'scripts/change-password.sh'));
+    writeFileSync(path.join(root,'bin','docker'),'#!/bin/sh\nexit 0\n',{mode:0o700});
+    const config=path.join(root,'.env');
+    writeFileSync(config,'ADMIN_PASSWORD=old-test-value\nPUID=1000\n');
+    const chosen="a'$#\\;b. 9";
+    const run=(args,input)=>spawnSync('bash',[path.join(root,'scripts/change-password.sh'),...args],{env:{...process.env,PATH:path.join(root,'bin')+':'+process.env.PATH},input,encoding:'utf8'});
+    assert.notEqual(run([],chosen+'\n'+chosen+'\n').status,0);
+    assert.match(readFileSync(config,'utf8'),/^ADMIN_PASSWORD=/);
+    const result=run(['--allow-short'],chosen+'\n'+chosen+'\n');
+    assert.equal(result.status,0,result.stderr);
+    const env=readFileSync(config,'utf8');assert.ok(!env.includes(chosen));assert.ok(!env.includes('old-test-value'));assert.match(env,/PUID=1000/);assert.match(env,/ADMIN_PASSWORD_MIN_LENGTH=8/);
+    const secret=path.join(root,'data','.admin-password');assert.equal(readFileSync(secret,'utf8'),chosen);assert.equal(statSync(secret).mode&0o777,0o600);
+    assert.ok(!result.stdout.includes(chosen));
+  }finally{rmSync(root,{recursive:true,force:true});}
 });

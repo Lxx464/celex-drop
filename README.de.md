@@ -1,4 +1,4 @@
-# Celex Drop — v0.3.1 (Lightweight)
+# Celex Drop — v0.4.0 (Lightweight)
 
 Kompakte, lokal betriebene Dateitransfer-App für ein Docker-fähiges NAS oder einen Linux-Server. Keine Cloud-API, keine externe Datenbank und keine npm-Laufzeitabhängigkeiten. Das finale Multistage-Image enthält nur die Node-Runtime (kein npm, Yarn oder Build-Tooling), die App und minimale Alpine-Laufzeitbibliotheken. Der Container hat ein standardmäßiges RAM-Limit von 128 MiB (`DROP_MEMORY_LIMIT`) und startet Node mit 32 MiB begrenztem V8-Old-Space und 1 MiB Semi-Space. Ein leichtgewichtiger BusyBox-Healthcheck ersetzt einen zusätzlichen Node-Prozess. Bei höherer Parallelität oder Speicherproblemen kann das RAM-Limit auf z. B. 192 MiB erhöht werden; nicht als Produktionsbenchmark für das NAS verstehen. Die Anwendung läuft in einem Docker-Container mit Node.js 24 und SQLite; Dateien liegen unter zufälligen IDs im eigenen Datenverzeichnis.
 
@@ -7,6 +7,7 @@ Die englische [README](README.md) ist die primäre Dokumentation.
 ## Enthalten
 
 - Öffentliche Freigabe: mehrere Dateien, ein Download-Link, Einzeldownload oder ZIP ohne zusätzliches Archiv auf der Festplatte. Links sind 1–24 Stunden gültig.
+- QR-Codes für Freigabelinks, Einfügen von Zwischenablage-Inhalten und öffentliche Dateianfragen mit getrenntem Upload- und privatem Empfangslink.
 - Privates Dashboard mit Passwort-Anmeldung (eine Admin-Rolle, Sitzungen 12 h).
 - Datei-Uploads per Drag-and-drop oder Dateiauswahl, Fortschritt, mehrere Dateien nacheinander, private Downloads und Löschung.
 - Dateiaufbewahrung 24 h, 7 oder 30 Tage; abgelaufene Dateien werden im Betrieb automatisch bereinigt (Prüfung jede Minute).
@@ -15,7 +16,11 @@ Die englische [README](README.md) ist die primäre Dokumentation.
 - Widerruf von Links; direkte Dateinamen werden nicht als Speicherpfad benutzt.
 - Responsive Oberfläche mit automatischem Dark-/Light-Mode.
 
-**Sicherheitsgrenze:** Standardmäßig sind externe Links deaktiviert, der Port ist nur auf NAS-Loopback gebunden. Es wird nichts ins Internet veröffentlicht. QR-Code, zusätzliche Link-Passwörter, Malware-Scan, resumierbare Uploads, Mehrbenutzerbetrieb, PWA und automatische LAN-Geräteerkennung sind nicht Teil dieses Piloten.
+**Sicherheitsgrenze:** Standardmäßig sind externe Links deaktiviert, der Port ist nur auf NAS-Loopback gebunden. Es wird nichts ins Internet veröffentlicht. Zusätzliche Link-Passwörter, Malware-Scan, resumierbare Uploads, Mehrbenutzerbetrieb, PWA und automatische LAN-Geräteerkennung sind nicht Teil dieses Piloten.
+
+## Admin-Passwort ändern
+
+Im Projektordner `bash scripts/change-password.sh` ausführen. Die Eingabe erfolgt verdeckt, zweimal; der Dienst wird danach neu gestartet. Standardmäßig sind mindestens 16 Zeichen nötig. Mit `bash scripts/change-password.sh --allow-short` lässt sich bewusst eine niedrigere Mindestlänge von acht Zeichen auswählen. Ein starkes, einzigartiges Passwort bleibt empfohlen. Das Passwort liegt nur im privaten Datenordner, nicht in Git.
 
 ## 1. Lokaler Pilot auf dem NAS
 
