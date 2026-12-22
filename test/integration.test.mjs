@@ -5,6 +5,7 @@ import {mkdtempSync,rmSync,readdirSync,writeFileSync,readFileSync,mkdirSync,copy
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
 import net from 'node:net';
 import http from 'node:http';
 const password='private-test-password-2026';
@@ -21,9 +22,9 @@ const secretOf=url=>new URL(url).hash.slice(1);
 test('unauthenticated dashboard and upload blocked; static assets and health respond',async()=>{assert.equal((await req('/api/dashboard')).status,401);assert.equal((await upload('/api/upload','hello')).status,401);assert.equal((await req('/')).status,200);assert.equal((await req('/static/app.js')).status,200);assert.equal((await req('/static/../server.mjs')).status,404);assert.equal((await req('/api/public/share')).status,404);});
 test('admin login checks origin/password, returns protected cookie; dashboard requires session',async()=>{const login=(pw,origin)=>req('/api/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify({password:pw})});assert.equal((await login(password,'https://evil.example')).status,403);assert.equal((await login('wrong',base)).status,401);const r=await login(password,base);assert.equal(r.status,200);assert.match(r.headers.get('set-cookie'),/HttpOnly; SameSite=Strict/);cookie=r.headers.get('set-cookie').split(';')[0];csrf=(await r.json()).csrf;assert.equal((await admin('/api/dashboard')).status,200);assert.equal((await req('/api/session',{headers:{Cookie:cookie}})).status,200);assert.equal((await upload('/api/upload','hello',{Cookie:cookie})).status,403);assert.equal((await upload('/api/upload','hello',{Cookie:cookie,'X-CSRF-Token':csrf,Origin:'https://evil.example'})).status,403);});
 test('owner upload, filename policy, invalid retention, file-size limit and download attachment',async()=>{const auth={Cookie:cookie,'X-CSRF-Token':csrf};assert.equal((await upload('/api/upload','a',auth,'../evil.txt')).status,400);assert.equal((await upload('/api/upload','a',{...auth,'X-Retention-Hours':'9999'})).status,400);assert.equal((await upload('/api/upload','x'.repeat(33),auth)).status,413);assert.equal((await upload('/api/upload','',auth)).status,411);const r=await upload('/api/upload','hello',auth,'Grüße.txt');assert.equal(r.status,201);ownerFile=(await r.json()).id;const d=await admin('/api/file/'+ownerFile);assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/^attachment;/);assert.equal(d.headers.get('content-type'),'application/octet-stream');assert.equal(await d.text(),'hello');assert.equal((await req('/api/file/'+ownerFile)).status,401);assert.equal((await admin('/api/dashboard').then(r=>r.json())).used,5);assert.equal(readdirSync(path.join(svc.data,'files')).length,1);});
-test('share link only permits file download; raw token is not in DB; expiry capped by file',async()=>{const r=await admin('/api/grants','POST',{kind:'share',fileId:ownerFile,hours:24});assert.equal(r.status,201);const grant=await r.json();shareId=grant.id;shareToken=secretOf(grant.link);assert.match(grant.link,/\/share#/);assert.equal((await publicReq('/api/public/share',shareToken)).status,200);assert.equal((await req('/share')).headers.get('referrer-policy'),'same-origin');assert.equal((await publicReq('/api/public/request',shareToken)).status,404);const d=await req('/api/public/download',{method:'POST',headers:{Origin:base,'Content-Type':'application/x-www-form-urlencoded'},body:`token=${shareToken}`});assert.equal(d.status,200);assert.equal(await d.text(),'hello');assert.equal((await req('/api/public/download',{method:'POST',headers:{Origin:'https://else.example','Content-Type':'application/x-www-form-urlencoded'},body:`token=${shareToken}`})).status,403);const db=new DatabaseSync(path.join(svc.data,'drop.sqlite'));const g=db.prepare('SELECT hash FROM grants WHERE id=?').get(shareId);assert.notEqual(g.hash,shareToken);assert.match(g.hash,/^[a-f0-9]{64}$/);db.close();assert.equal((await publicReq('/api/dashboard',shareToken)).status,401);});
+test('share link only permits file download; raw token is not in DB; expiry capped by file',async()=>{const r=await admin('/api/grants','POST',{kind:'share',fileId:ownerFile,hours:24});assert.equal(r.status,201);const grant=await r.json();shareId=grant.id;shareToken=secretOf(grant.link);assert.match(grant.link,/\/share#/);assert.equal((await publicReq('/api/public/share',shareToken)).status,200);assert.equal((await req('/share')).headers.get('referrer-policy'),'same-origin');assert.equal((await publicReq('/api/public/request',shareToken)).status,404);const d=await req('/api/public/download',{method:'POST',headers:{Origin:base,'Content-Type':'application/x-www-form-urlencoded'},body:`token=${shareToken}`});assert.equal(d.status,200);assert.equal(await d.text(),'hello');assert.equal((await req('/api/public/download',{method:'POST',headers:{Origin:'https://else.example','Content-Type':'application/x-www-form-urlencoded'},body:`token=${shareToken}`})).status,403);const db=new DatabaseSync(path.join(svc.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');const g=db.prepare('SELECT hash FROM grants WHERE id=?').get(shareId);assert.notEqual(g.hash,shareToken);assert.match(g.hash,/^[a-f0-9]{64}$/);db.close();assert.equal((await publicReq('/api/dashboard',shareToken)).status,401);});
 test('external request checks type, quota and no ability to download; parallel count reservation',async()=>{const a=await admin('/api/grants','POST',{kind:'request',hours:1,label:'Incoming',maxFiles:1,maxBytes:8});assert.equal(a.status,201);const g=await a.json();requestId=g.id;requestToken=secretOf(g.link);const auth={Authorization:`Bearer ${requestToken}`};assert.equal((await publicReq('/api/public/share',requestToken)).status,404);assert.equal((await upload('/api/public/upload','123456789',auth)).status,413);assert.equal((await upload('/api/public/upload','x',{Authorization:`Bearer ${shareToken}`})).status,404);const res=await Promise.all([upload('/api/public/upload','1234',auth,'a.bin'),upload('/api/public/upload','5678',auth,'b.bin')]);assert.equal(res.filter(r=>r.status===201).length,1);assert.equal(res.filter(r=>r.status>=400).length,1);const q=await publicReq('/api/public/request',requestToken).then(r=>r.json());assert.equal(q.remainingFiles,0);assert.equal(q.remainingBytes,4);const dashboard=await admin('/api/dashboard').then(r=>r.json());assert.equal(dashboard.files.length,2);assert.equal(dashboard.files.find(f=>f.source===requestId).bytes,4);assert.equal((await upload('/api/public/upload','x',auth)).status,413);});
-test('revoked and expired links are blocked; owner deleting file invalidates share',async()=>{assert.equal((await admin('/api/grant/'+requestId,'DELETE')).status,200);assert.equal((await publicReq('/api/public/request',requestToken)).status,404);const r=await admin('/api/grants','POST',{kind:'request',hours:1,label:'Expiry test',maxFiles:2,maxBytes:20});const g=await r.json(),t=secretOf(g.link);const db=new DatabaseSync(path.join(svc.data,'drop.sqlite'));db.prepare('UPDATE grants SET expires=? WHERE id=?').run(Date.now()-100,g.id);db.close();assert.equal((await publicReq('/api/public/request',t)).status,404);assert.equal((await admin('/api/file/'+ownerFile,'DELETE')).status,200);assert.equal((await publicReq('/api/public/share',shareToken)).status,404);});
+test('revoked and expired links are blocked; owner deleting file invalidates share',async()=>{assert.equal((await admin('/api/grant/'+requestId,'DELETE')).status,200);assert.equal((await publicReq('/api/public/request',requestToken)).status,404);const r=await admin('/api/grants','POST',{kind:'request',hours:1,label:'Expiry test',maxFiles:2,maxBytes:20});const g=await r.json(),t=secretOf(g.link);const db=new DatabaseSync(path.join(svc.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');db.prepare('UPDATE grants SET expires=? WHERE id=?').run(Date.now()-100,g.id);db.close();assert.equal((await publicReq('/api/public/request',t)).status,404);assert.equal((await admin('/api/file/'+ownerFile,'DELETE')).status,200);assert.equal((await publicReq('/api/public/share',shareToken)).status,404);});
 test('global storage quota accounts for outstanding uploads',async()=>{const auth={Cookie:cookie,'X-CSRF-Token':csrf};const r=await Promise.all([1,2,3,4].map(i=>upload('/api/upload','x'.repeat(32),auth,`quota${i}.dat`)));assert.equal(r.filter(x=>x.status===201).length,3);assert.equal(r.filter(x=>x.status===507).length,1);assert.equal((await admin('/api/dashboard').then(r=>r.json())).used,100);});
 test('logout invalidates session; public mode defaults off',async()=>{assert.equal((await admin('/api/logout','POST')).status,200);assert.equal((await admin('/api/dashboard')).status,401);const local=await start(false);try{const p=await fetch(local.base+'/receive');assert.equal(p.status,404);const r=await fetch(local.base+'/api/public/request');assert.equal(r.status,404);assert.equal((await fetch(local.base+'/api/inbox')).status,404);assert.match(await fetch(local.base).then(r=>r.text()),/login-form/);}finally{await stop(local);}});
 
@@ -57,7 +58,7 @@ test('opt-in anonymous inbox is upload-only, bounded and separate from link perm
     assert.equal(responses.filter(r=>r.status===507).length,1);
     assert.equal((await fetch(base+'/api/dashboard')).status,401);
     assert.equal((await fetch(base+'/api/public/request')).status,404);
-    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));
+    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
     const f=db.prepare("SELECT * FROM files WHERE source='inbox'").get();db.close();
     assert.equal(f.bytes,20);assert.ok(Math.abs((f.expires-f.created)-86400000)<1000);
     assert.equal((await fetch(base+'/api/file/'+f.id)).status,401);
@@ -112,15 +113,15 @@ test('anonymous multi-file transfers create one sealed, expiring link with isola
     assert.equal((await send(t,'too much','x'.repeat(16))).status,507);
     assert.equal((await finish(other)).status,200);
     const final=await finish(t);assert.equal(final.status,200);const result=await final.json();
-    assert.equal(result.count,2);assert.equal(secretOf(result.link),t);assert.ok(Math.abs((result.expires-Date.now())-6*3600000)<1500);
+    assert.equal(result.count,2);const shared=secretOf(result.link);assert.notEqual(shared,t);assert.notEqual(secretOf(result.receiptLink),shared);assert.ok(Math.abs((result.expires-Date.now())-6*3600000)<1500);
     assert.deepEqual(await (await finish(t)).json(),result);
     assert.equal((await send(t,'late.txt','x')).status,409);
-    assert.equal((await download(t,foreign.id)).status,404);
+    assert.equal((await download(shared,foreign.id)).status,404);assert.equal((await download(t,a.id)).status,404);assert.equal((await finish(shared)).status,404);
     assert.equal((await fetch(b+'/api/dashboard')).status,401);
-    const metadata=await (await info(t)).json();assert.deepEqual(new Set(metadata.files.map(f=>f.id)),new Set([a.id,file2.id]));
-    assert.equal(await (await download(t,a.id)).text(),'hello');
-    assert.equal(await (await download(t,file2.id)).text(),'world');
-    const zip=await download(t,'all');assert.equal(zip.status,200);assert.equal(zip.headers.get('content-type'),'application/zip');
+    const metadata=await (await info(shared)).json();assert.deepEqual(new Set(metadata.files.map(f=>f.id)),new Set([a.id,file2.id]));
+    assert.equal(await (await download(shared,a.id)).text(),'hello');
+    assert.equal(await (await download(shared,file2.id)).text(),'world');
+    const zip=await download(shared,'all');assert.equal(zip.status,200);assert.equal(zip.headers.get('content-type'),'application/zip');
     const zipBytes=Buffer.from(await zip.arrayBuffer());
     const end=zipBytes.length-22;assert.equal(zipBytes.readUInt32LE(end),0x06054b50);assert.equal(zipBytes.readUInt16LE(end+10),2);
     let at=zipBytes.readUInt32LE(end+16);const names=[],values=[];
@@ -134,12 +135,12 @@ test('anonymous multi-file transfers create one sealed, expiring link with isola
       at+=46+n;
     }
     assert.deepEqual(new Set(values),new Set(['hello','world']));assert.deepEqual(new Set(names),new Set(['Grüße.txt','Grüße (2).txt']));
-    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));
+    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
     const g=db.prepare("SELECT id,hash FROM grants WHERE kind='share' AND hash<>'' AND file_id IS NULL ORDER BY used_bytes DESC").get();
     assert.notEqual(g.hash,t);
     db.prepare('UPDATE grants SET expires=? WHERE id=?').run(Date.now()-100,g.id);db.close();
-    assert.equal((await info(t)).status,404);
-    assert.equal((await download(t,'all')).status,404);
+    assert.equal((await info(shared)).status,404);
+    assert.equal((await download(shared,'all')).status,404);
   }finally{await stop(local);}
 });
 
@@ -153,13 +154,13 @@ test('public transfer mode shares the existing public storage quota and admin re
     const responses=await Promise.all([send(a.token),send(c.token)]);
     assert.equal(responses.filter(r=>r.status===201).length,1);assert.equal(responses.filter(r=>r.status===507).length,1);
     const token=responses[0].status===201?a.token:c.token;
-    assert.equal((await fetch(b+'/api/inbox/transfer/finish',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+token}})).status,200);
+    const finalized=await fetch(b+'/api/inbox/transfer/finish',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+token}});assert.equal(finalized.status,200);const shared=secretOf((await finalized.json()).link);
     const login=await fetch(b+'/api/login',{method:'POST',headers,body:JSON.stringify({password})});
     const auth={Cookie:login.headers.get('set-cookie').split(';')[0],Origin:b,'X-CSRF-Token':(await login.json()).csrf};
     const dash=await fetch(b+'/api/dashboard',{headers:auth}).then(r=>r.json());
     assert.equal(dash.files.length,1);const id=dash.files[0].source.slice('inbox:'.length);
     assert.equal((await fetch(b+'/api/grant/'+id,{method:'DELETE',headers:auth})).status,200);
-    assert.equal((await fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+token}})).status,404);
+    assert.equal((await fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+shared}})).status,404);
     assert.equal((await fetch(b+'/api/inbox/transfer/finish',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+token}})).status,404);
   }finally{await stop(local);}
 });
@@ -188,7 +189,7 @@ test('public Request Drop separates sender and private collection permissions, s
     const received=await (await info('share',c)).json();assert.equal(received.files.length,2);assert.equal(await (await download(c,first.id)).text(),'one');assert.equal((await download(c,'all')).headers.get('content-type'),'application/zip');
     assert.equal((await close(u)).status,404);assert.equal((await close(c,'https://evil.example')).status,403);assert.equal((await close(c)).status,200);
     assert.equal((await send(u,'late.txt','late')).status,404);assert.equal((await info('share',c).then(r=>r.json())).accepting,false);assert.equal(await (await download(c,first.id)).text(),'one');
-    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));
+    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM grants WHERE hash=? OR hash=?").get(u,c).n,0);
     const ids=db.prepare("SELECT upload_id,collect_id FROM public_requests JOIN grants ON grants.id=public_requests.collect_id WHERE label='Project files'").get();
     assert.ok(db.prepare('SELECT * FROM files WHERE id=? AND source=?').get(first.id,'inbox:'+ids.upload_id));
@@ -252,4 +253,81 @@ test('password helper accepts special characters without putting a password into
     const secret=path.join(root,'data','.admin-password');assert.equal(readFileSync(secret,'utf8'),chosen);assert.equal(statSync(secret).mode&0o777,0o600);
     assert.ok(!result.stdout.includes(chosen));
   }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('protected file transfers isolate sender, recipient and receipt capabilities and track completed responses',async()=>{
+  const local=await start(true,4,true,{MAX_FILE_BYTES:'128',MAX_STORAGE_BYTES:'512'});
+  try{
+    const b=local.base,pw='synthetic-drop-password';
+    const get=(route,t,unlock)=>fetch(b+route,{headers:{Authorization:'Bearer '+t,...(unlock?{'X-Drop-Unlock':unlock}:{})}});
+    const post=(route,t,body)=>fetch(b+route,{method:'POST',headers:{Origin:b,...(t?{Authorization:'Bearer '+t}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    const send=(t,name,contents)=>fetch(b+'/api/inbox/transfer/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','X-File-Name':name},body:contents});
+    const download=(token,file,unlock)=>fetch(b+'/api/public/download',{method:'POST',headers:{Origin:b,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token,file,...(unlock?{unlock}:{})})});
+    assert.equal((await post('/api/inbox/transfer',null,{hours:6,password:'short'})).status,400);
+    const {token:t}=await (await post('/api/inbox/transfer',null,{hours:6,password:pw})).json();
+    const a=await (await send(t,'one.txt','one')).json(),f2=await (await send(t,'two.txt','two')).json();
+    const result=await (await post('/api/inbox/transfer/finish',t)).json(),share=secretOf(result.link),receipt=secretOf(result.receiptLink);
+    assert.equal(result.protected,true);assert.equal(new Set([t,share,receipt]).size,3);
+    assert.equal((await get('/api/public/share',share)).status,401);
+    assert.equal((await download(share,'all')).status,401);
+    assert.equal((await download(share,a.id)).status,401);
+    assert.equal((await post('/api/inbox/transfer/finish',share)).status,404);
+    assert.equal((await send(share,'x.txt','x')).status,404);
+    assert.equal((await get('/api/public/share',t)).status,404);
+    assert.equal((await get('/api/public/receipt',share)).status,404);
+    assert.equal((await get('/api/public/receipt',t)).status,404);
+    assert.equal((await get('/api/public/share',receipt)).status,404);
+    assert.equal((await post('/api/public/unlock',share,{password:'wrong'})).status,401);
+    const u=await (await post('/api/public/unlock',share,{password:pw})).json();assert.ok(u.unlock);
+    assert.equal((await get('/api/public/share',share,u.unlock)).status,200);
+    assert.equal((await get('/api/public/share',share,u.unlock+'x')).status,401);
+    assert.equal((await get('/api/public/receipt',receipt)).status,200);
+    assert.equal((await (await get('/api/public/receipt',receipt)).json()).downloads,0);
+    assert.equal(await (await download(share,a.id,u.unlock)).text(),'one');
+    const zip=await download(share,'all',u.unlock);assert.equal(zip.status,200);assert.equal(Buffer.from(await zip.arrayBuffer()).readUInt32LE(0),0x04034b50);
+    const info=await (await get('/api/public/receipt',receipt)).json();assert.equal(info.downloads,2);assert.ok(info.lastDownload>Date.now()-10000);
+    assert.equal((await download(share,'not-a-file',u.unlock)).status,404);
+    const other=await (await post('/api/inbox/transfer',null,{hours:1,password:pw})).json();await send(other.token,'other.txt','other');
+    const otherFinal=await (await post('/api/inbox/transfer/finish',other.token)).json();
+    assert.equal((await get('/api/public/share',secretOf(otherFinal.link),u.unlock)).status,401);
+    assert.equal((await (await get('/api/public/receipt',receipt)).json()).downloads,2);
+    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
+    try{
+      const secrets=db.prepare('SELECT * FROM share_passwords').all();assert.equal(secrets.length,2);
+      assert.equal(secrets[0].digest.length,32);assert.notDeepEqual(secrets[0].salt,secrets[1].salt);
+      const raw=JSON.stringify(db.prepare('SELECT * FROM grants').all())+JSON.stringify(db.prepare('SELECT * FROM transfer_private').all())+JSON.stringify(db.prepare('SELECT * FROM receipts').all());
+      for(const value of [t,share,receipt,pw])assert.ok(!raw.includes(value));
+      assert.equal(db.prepare('SELECT id FROM grants WHERE hash=?').get(createHash('sha256').update(share).digest('hex')),undefined,'Older versions must not recognize protected link tokens');
+      const id=db.prepare('SELECT id FROM grants WHERE used_files=2').get().id;
+      db.prepare('UPDATE grants SET revoked=1 WHERE id=?').run(id);
+      assert.equal((await download(share,f2.id,u.unlock)).status,404);
+      assert.equal((await (await get('/api/public/receipt',receipt)).json()).revoked,true);
+    }finally{db.close();}
+  }finally{await stop(local);}
+});
+
+test('Text Drop respects byte and file quotas, UTF-8, protection, and distinct text view counts',async()=>{
+  const local=await start(true,4,true,{MAX_FILE_BYTES:'128',MAX_STORAGE_BYTES:'512'});
+  try{
+    const b=local.base,pw='text-drop-fixture';const post=(route,t,body)=>fetch(b+route,{method:'POST',headers:{Origin:b,...(t?{Authorization:'Bearer '+t}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    const get=(route,t,unlock)=>fetch(b+route,{headers:{Authorization:'Bearer '+t,...(unlock?{'X-Drop-Unlock':unlock}:{})}});
+    const send=(t,body)=>fetch(b+'/api/inbox/transfer/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','X-File-Name':'text.txt'},body});
+    const {token:t}=await (await post('/api/inbox/transfer',null,{hours:1,mode:'text',password:pw})).json();
+    assert.equal((await send(t,'x'.repeat(129))).status,413);
+    const value='<script>alert(1)</script>\nGrüße';
+    assert.equal((await send(t,value)).status,201);assert.equal((await send(t,'extra')).status,413);
+    const result=await (await post('/api/inbox/transfer/finish',t)).json();assert.equal(result.text,true);
+    const share=secretOf(result.link),receipt=secretOf(result.receiptLink);
+    assert.equal((await get('/api/public/text',share)).status,401);
+    const {unlock}=await (await post('/api/public/unlock',share,{password:pw})).json();
+    assert.equal((await (await get('/api/public/share',share,unlock)).json()).text,true);
+    const text=await get('/api/public/text',share,unlock);assert.match(text.headers.get('content-type'),/^application\/json/);assert.equal((await text.json()).text,value);
+    const counts=await (await get('/api/public/receipt',receipt)).json();assert.equal(counts.textViews,1);assert.equal(counts.downloads,0);assert.ok(counts.lastTextView);
+    const invalid=await (await post('/api/inbox/transfer',null,{hours:1,mode:'text'})).json();
+    assert.equal((await send(invalid.token,Buffer.from([0xff,0xff]))).status,201);assert.equal((await post('/api/inbox/transfer/finish',invalid.token)).status,400);
+    const regular=await (await post('/api/inbox/transfer',null,{hours:1})).json();assert.equal((await send(regular.token,'regular')).status,201);
+    const regularShare=secretOf((await (await post('/api/inbox/transfer/finish',regular.token)).json()).link);
+    assert.equal((await get('/api/public/text',regularShare)).status,404);
+    assert.equal((await get('/api/public/receipt',receipt)).status,200);
+  }finally{await stop(local);}
 });

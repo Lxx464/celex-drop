@@ -14,6 +14,25 @@
   <main class="public-main">
     <section class="panel public-panel">
       <div id="public-loading" class="muted" role="status">Checking link…</div>
+      <form id="unlock-form" class="unlock-form hidden">
+        <h1>Protected Drop</h1>
+        <p class="muted">Enter the transfer password to continue.</p>
+        <div class="field">
+          <label for="unlock-password">Password</label>
+          <input id="unlock-password" type="password" autocomplete="current-password" maxlength="256" required aria-describedby="unlock-error">
+          <p id="unlock-error" class="error-text small copy-status" role="alert"></p>
+        </div>
+        <button type="submit" class="primary" id="unlock-submit">Unlock transfer</button>
+      </form>
+      <section id="receipt-content" class="receipt-content hidden">
+        <div class="result-heading"><h1>Transfer receipt</h1><p id="receipt-meta" class="muted"></p></div>
+        <div class="receipt-stats">
+          <div class="receipt-stat"><span class="muted small">Completed downloads</span><strong id="receipt-downloads" class="storage-number">0</strong><p id="receipt-last-download" class="muted small"></p></div>
+          <div id="receipt-text-stat" class="receipt-stat hidden"><span class="muted small">Text views</span><strong id="receipt-text-views" class="storage-number">0</strong><p id="receipt-last-text" class="muted small"></p></div>
+        </div>
+        <p class="muted small" id="receipt-detail">Counts completed server responses, not unique recipients or proof that a file was saved.</p>
+        <button id="refresh-receipt" type="button">Refresh status</button>
+      </section>
       <div id="public-content" class="hidden">
         <div class="result-heading">
           <h1 id="public-title"></h1>
@@ -24,9 +43,16 @@
           <div class="collection-actions"><button type="button" id="refresh-collection">Refresh files</button><button type="button" id="close-collection" class="subtle danger">Close uploads</button></div>
         </div>
         <p id="collection-empty" class="muted hidden">No files received yet. Refresh once someone has uploaded files.</p>
+        <div id="text-result" class="field hidden">
+          <label for="received-text">Shared text</label>
+          <textarea id="received-text" rows="8" readonly spellcheck="false"></textarea>
+          <button id="copy-text" class="primary" type="button">Copy text</button>
+          <p id="text-copy-status" class="small muted copy-status" role="status"></p>
+        </div>
         <div id="shared-files" class="file-list hidden"></div>
         <form id="download-form" method="post" action="/api/public/download" class="hidden">
           <input type="hidden" name="token" id="download-token">
+          <input type="hidden" name="unlock" id="download-unlock" disabled>
           <input type="hidden" name="file" id="download-choice" disabled>
           <button id="download-button" class="primary" type="submit">Download file</button>
         </form>
@@ -38,7 +64,7 @@
       </div>
     </section>
     <div id="notice" role="status" class="notice hidden"></div>
-    <p class="muted small recipient-note">This link does not grant access to other files.</p>
+    <p class="muted small recipient-note" id="recipient-note">This link does not grant access to other files.</p>
   </main>
 </body>
 </html>

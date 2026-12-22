@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- Inset the native-select replacement chevrons and reserve consistent space for labels.
+- Add private Transfer Receipts showing completed download responses and text views.
+- Add Text Drop for plain-text sharing and copying without downloading.
+- Add optional password protection for file and text links; isolate sender, recipient and receipt capabilities.
+- Preserve pre-upgrade links and storage; add integration and responsive browser regression coverage.
+
 ## 0.4.1
 
 - Refine spacing, layout hierarchy, form controls and responsive file lists across public transfers and administration.
