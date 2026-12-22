@@ -43,7 +43,7 @@ function mountQR(button,panel,input) {
       const {default:qrcode}=await import('/static/vendor/qrcode.mjs');
       if(current!==run||input.value!==url)return;
       const qr=qrcode(0,'M');qr.addData(url,'Byte');qr.make();
-      const n=qr.getModuleCount(),scale=5;canvas.width=canvas.height=(n+8)*scale;
+      const n=qr.getModuleCount(),scale=4;canvas.width=canvas.height=(n+8)*scale;
       const ctx=canvas.getContext('2d');ctx.fillStyle='#FFFFFF';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#101010';
       for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(qr.isDark(y,x))ctx.fillRect((x+4)*scale,(y+4)*scale,scale,scale);
       show(panel);button.textContent='Hide QR code';button.setAttribute('aria-expanded','true');

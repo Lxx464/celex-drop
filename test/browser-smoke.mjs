@@ -24,6 +24,10 @@ async function checkBrand(page, light=false){
 // Layout contracts: the same live state must remain usable at the Celex breakpoints.
 async function checkLayout(page,state,controls){
   const viewport=page.viewportSize();
+  const originalMedia=await page.evaluate(()=>({
+    colorScheme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light',
+    reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches?'reduce':'no-preference'
+  }));
   for(const scheme of ['dark','light']){
     await page.emulateMedia({colorScheme:scheme,reducedMotion:'reduce'});
     for(const width of [320,390,768,1280]){
@@ -38,13 +42,13 @@ async function checkLayout(page,state,controls){
       assert.ok(report.fits,`${state} overflows at ${width}px / ${scheme}`);
       for(const control of report.controls){
         assert.ok(control.visible&&control.inside,`${state} ${control.selector} is clipped at ${width}px / ${scheme}`);
-        assert.ok(control.height>=(width>768&&control.selector.includes(".actions")?36:40),`${state} ${control.selector} is too small at ${width}px / ${scheme}`);
+        assert.ok(control.height>=44,`${state} ${control.selector} is too small at ${width}px / ${scheme}`);
       }
       if(process.env.SCREENSHOT_DIR&&(width===320||width===1280))await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`layout-${state}-${width}-${scheme}.png`),fullPage:true});
     }
   }
   await page.setViewportSize(viewport);
-  await page.emulateMedia({colorScheme:null,reducedMotion:null});
+  await page.emulateMedia(originalMedia);
 }
 try{
   for(let i=0;i<80;i++){try{if((await fetch(base+'/health')).ok)break;}catch{}await new Promise(r=>setTimeout(r,25));}
