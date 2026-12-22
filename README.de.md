@@ -1,9 +1,12 @@
-# Celex Drop — v0.2.1 (Lightweight-Pilot)
+# Celex Drop — v0.3.0 (Lightweight)
 
 Kompakte, lokal betriebene Dateitransfer-App für ein Docker-fähiges NAS oder einen Linux-Server. Keine Cloud-API, keine externe Datenbank und keine npm-Laufzeitabhängigkeiten. Das finale Multistage-Image enthält nur die Node-Runtime (kein npm, Yarn oder Build-Tooling), die App und minimale Alpine-Laufzeitbibliotheken. Der Container hat ein standardmäßiges RAM-Limit von 128 MiB (`DROP_MEMORY_LIMIT`) und startet Node mit 32 MiB begrenztem V8-Old-Space und 1 MiB Semi-Space. Ein leichtgewichtiger BusyBox-Healthcheck ersetzt einen zusätzlichen Node-Prozess. Bei höherer Parallelität oder Speicherproblemen kann das RAM-Limit auf z. B. 192 MiB erhöht werden; nicht als Produktionsbenchmark für das NAS verstehen. Die Anwendung läuft in einem Docker-Container mit Node.js 24 und SQLite; Dateien liegen unter zufälligen IDs im eigenen Datenverzeichnis.
 
+Die englische [README](README.md) ist die primäre Dokumentation.
+
 ## Enthalten
 
+- Öffentliche Freigabe: mehrere Dateien, ein Download-Link, Einzeldownload oder ZIP ohne zusätzliches Archiv auf der Festplatte. Links sind 1–24 Stunden gültig.
 - Privates Dashboard mit Passwort-Anmeldung (eine Admin-Rolle, Sitzungen 12 h).
 - Datei-Uploads per Drag-and-drop oder Dateiauswahl, Fortschritt, mehrere Dateien nacheinander, private Downloads und Löschung.
 - Dateiaufbewahrung 24 h, 7 oder 30 Tage; abgelaufene Dateien werden im Betrieb automatisch bereinigt (Prüfung jede Minute).
@@ -58,11 +61,13 @@ Dann `docker compose up -d --force-recreate` ausführen. Link erstellen, in eine
 
 Die Datei-Endpunkte verwenden ein Einmal-anzeigbares, hochentropisches Bearer-Geheimnis aus dem URL-Fragment; beim Laden der Seite wird es nicht in der angefragten URL an den Server geschickt. Gespeichert wird nur sein Hash. Beim Download wird das Geheimnis im POST-Body gesendet. Teilen ist wie ein privater Schlüssel: jeder Inhaber eines gültigen Links hat die entsprechende Berechtigung bis Ablauf/Widerruf. Weitergeben nur an erwartete Empfänger.
 
-## Optionaler öffentlicher Eingang (ab v0.2.0)
+## Öffentliche Dateifreigabe (optional)
 
-`PUBLIC_INBOX_ENABLED=1` macht `/` am `PUBLIC_ORIGIN` (oder `APP_ORIGIN` bei leerem `PUBLIC_ORIGIN`) zur anonymen Upload-Seite. `/admin` am `APP_ORIGIN` sowie Dateiabruf, Dateiverwaltung und Freigabe-APIs bleiben passwortgeschützt. Unbekannte Absender können nur Dateien senden, nicht lesen oder löschen. Standardmäßig ist der Eingang deaktiviert. Er speichert maximal 50 Dateien, maximal 256 MiB bzw. 25 % des globalen Speicherlimits (der kleinere Wert; `MAX_INBOX_BYTES` optional), höchstens 24 Stunden, und lässt maximal 30 Upload-Versuche pro Minute insgesamt zu. Die vorhandenen Dateigrößen-, Speicher- und Parallelitätslimits gelten zusätzlich. Es gibt keine Absenderprüfung und keinen Malware-Scanner. Das verhindert nicht jede Form von Missbrauch; empfangene Dateien vor dem Öffnen scannen. Zum Abschalten die Option auf `0` setzen und den Container neu erstellen.
+Mit `PUBLIC_LINKS_ENABLED=1` und `PUBLIC_INBOX_ENABLED=1` wird die Startseite zum öffentlichen Transferdienst. Besucher wählen bis zu 20 Dateien und erhalten nach dem Abschluss einen gemeinsamen Download-Link (1, 6 oder 24 Stunden). Die Dateien können einzeln oder als gestreamtes ZIP heruntergeladen werden. Unfertige Transfers laufen nach einer Stunde ab. Wird nur der Eingang aktiviert, bleibt er ein Upload-only-Postfach.
 
-Bei getrennten Hosts zusätzlich zu den benötigten Link-Routen ausschließlich `/`, `/api/inbox`, `/api/inbox/upload` und `/static/` für den Eingang am öffentlichen Host erlauben. Bei einem gemeinsamen HTTPS-Host schützt das App-Passwort die Admin-APIs; zusätzlichen Zugriffsschutz am Proxy erwägen. Vor Freigabe HTTPS, erlaubte Upload-Routen, Größenlimits und anonyme Ablehnung der Verwaltungs-APIs prüfen.
+Das Admin-Dashboard unter `/admin` bleibt geschützt. Der öffentliche Upload-Speicher ist insgesamt auf 50 Dateien und standardmäßig auf den kleineren Wert aus 256 MiB und 25 % des globalen Speicherlimits begrenzt (`MAX_INBOX_BYTES` konfigurierbar). Ein Transfer ist zusätzlich auf 2 GiB begrenzt. Es gelten 30 Upload-Versuche pro Minute und maximal zehn offene Transfers. Die bestehenden Größen-, Speicher- und Parallelitätslimits greifen auch hier. Ohne Malware-Scanner oder Absenderprüfung bleibt öffentlicher Betrieb ein Missbrauchsrisiko.
+
+Bei getrennten Hosts zusätzlich zu den Link-Routen ausschließlich `/`, `/api/inbox` einschließlich Unterrouten und `/static/` am öffentlichen Host erlauben. Die übrigen Sicherheitsanforderungen stehen im folgenden Abschnitt. Zum Abschalten öffentlicher Transfers `PUBLIC_INBOX_ENABLED=0` setzen und Container neu erstellen.
 
 ## 3. Später: kontrollierter öffentlicher Betrieb (nicht Bestandteil der Pilotinstallation)
 
@@ -76,7 +81,7 @@ Bei getrennten Hosts zusätzlich zu den benötigten Link-Routen ausschließlich 
 ## Grenzen & Betrieb
 
 - Standard: 200 MiB pro Datei, 2 GiB insgesamt, maximal 2.000 gespeicherte Dateien und zwei parallele Uploads (konfigurierbar über `MAX_CONCURRENT_UPLOADS`, 1–4). Leere Dateien werden abgelehnt. Links max. 7 Tage; Admin-Dateien max. 30 Tage. Der Dateigrößen- und Speichergrenzen sind in `.env` in Bytes konfigurierbar.
-- Externe Empfänger erhalten keine Verzeichnisliste, externe Uploader können nur in eine freigegebene Anfrage hochladen. Grant-Tokens sind nicht erneut abrufbar: neue Links erzeugen oder bestehende widerrufen.
+- Externe Empfänger erhalten nur die Dateiliste ihres jeweiligen Transfers. Externe Uploader können einen neuen öffentlichen Transfer erstellen oder in eine freigegebene Anfrage hochladen. Grant-Tokens sind nicht erneut abrufbar: neue Links erzeugen oder bestehende widerrufen.
 - Keine Ende-zu-Ende-Verschlüsselung und keine anwendungseigene Verschlüsselung gespeicherter Dateien. HTTPS schützt den Transport beim späteren externen Betrieb; NAS-Betreiber und der Dienst können gespeicherte Dateien lesen. Für sensible Dateien zusätzliche Verschlüsselung vor Upload nutzen.
 - Der Dateispeicher ist temporär; kein Ersatz für ein Backup. Für Backup von SQLite und Blobs den Container zuerst stoppen und den gesamten `data`-Ordner zusammen sichern. Bei Neustart werden nicht abgeschlossene temporäre UUID-Uploads und verwaiste UUID-Dateien im isolierten Speicher aufgeräumt.
 - Genau eine Container-Instanz verwenden; die Upload-Reservierungen und Sitzungen sind pro Prozess gehalten. Neustarts melden den Admin ab. Link- und Dateidaten bleiben bestehen.
@@ -91,7 +96,7 @@ npm test
 CHROMIUM_PATH=/pfad/zu/chromium node test/browser-smoke.mjs
 ```
 
-Integrationstests starten eigene temporäre Verzeichnisse und lokale Server. Sie verwenden ausschließlich Testpasswörter und Testdateien. In der Entwicklungsumgebung fehlte der Chromium-Binary; der Browser-Smoke-Test ist vorbereitet, aber wurde dort nicht erfolgreich ausgeführt. Docker war ebenfalls nicht installiert: das Container-Image und der Compose-Start müssen auf dem NAS verifiziert werden. Keine Sicherheitszertifizierung und kein produktiver Penetrationstest.
+Integrationstests starten eigene temporäre Verzeichnisse und lokale Server. Sie verwenden ausschließlich Testpasswörter und Testdateien. Die GitHub-CI führt Integrations- und Browser-Smoke-Tests aus. Docker und Reverse Proxy müssen zusätzlich auf dem Zielserver überprüft werden. Keine Sicherheitszertifizierung und kein produktiver Penetrationstest.
 
 Sicherheitsgrundlagen: [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html), [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html), [Node.js SQLite API](https://nodejs.org/docs/latest-v24.x/api/sqlite.html).
 

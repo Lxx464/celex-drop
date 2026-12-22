@@ -1,22 +1,24 @@
 # Celex Drop
 
-A small, self-hosted file transfer service for computers, phones and NAS devices. Upload files, download them from your other devices, create expiring download links, or receive files through limited upload requests.
+[![Tests](https://github.com/Lxx464/celex-drop/actions/workflows/test.yml/badge.svg)](https://github.com/Lxx464/celex-drop/actions/workflows/test.yml)
 
-**Early pilot — v0.2.1.** There are no third-party runtime npm dependencies. Public links and the anonymous inbox are explicitly disabled by default. The dashboard currently uses German interface text and automatically follows the browser's light/dark appearance preference.
+**Lightweight, self-hosted file sharing.** Select files, create a time-limited link, and share it. Recipients can download individual files or the whole transfer as a ZIP without an account.
 
-[German setup and security guide](README.de.md)
+Built for a small Linux server or NAS with Node.js, SQLite and plain HTML/CSS/JavaScript. No third-party runtime npm dependencies, external database, cloud API or build step for the frontend.
+
+**Current version: 0.3.0 (early release).** Public sharing is opt-in. The application is not independently security-audited.
 
 ## Features
 
-- Optional anonymous upload-only inbox with a private, password-protected admin dashboard at `/admin`
-- Streaming uploads, progress feedback and downloads
-- Expiring, revocable download links and external upload requests
-- Per-request file-count/byte quotas, per-file and total storage limits
-- Automatic expiry and cleanup of temporary files
-- Responsive Celex Brand System 1.0 interface (Ink, Paper, Lime and the original nine-dot mark), with local Inter and Martian Mono WOFF2 fonts
-- A single small Docker service with built-in SQLite; no separate database
+- Multi-file transfers with one shareable download link
+- Files available for 1, 6 or 24 hours; automatic expiry and cleanup
+- Individual downloads or a streamed ZIP archive (no second disk copy)
+- Password-protected administration at `/admin`: manage stored files, revoke links and create private upload requests
+- Bounded uploads, concurrent upload reservations, per-transfer and global storage quotas
+- Responsive English interface using the Celex design system, automatic light/dark mode and locally hosted fonts
+- Single Docker service; built-in SQLite; no persistent worker or external service
 
-## Quick start (private pilot)
+## Quick start
 
 Requirements: Docker with Compose, a writable project directory and permission to build/run containers.
 
@@ -31,62 +33,106 @@ chmod 600 .env
 id
 ```
 
-Edit `.env`: set a unique, random admin password of at least 16 characters, and set `PUID`/`PGID` to the IDs of the account owning `data`. Keep `PUBLIC_LINKS_ENABLED=0` for the first run. Then:
+Edit `.env`: set a unique, random admin password of at least 16 characters, and set `PUID`/`PGID` to the IDs of the account owning `data`. Keep public sharing disabled for the first run.
 
 ```sh
 docker compose up -d --build
 docker compose ps
 ```
 
-Open <http://127.0.0.1:8787> on the host. For a remote home server, use an SSH tunnel from your computer:
+Open <http://127.0.0.1:8787> on the host. For a remote home server, use an SSH tunnel:
 
 ```sh
 ssh -N -L 8787:127.0.0.1:8787 user@nas.example.local
 ```
 
-The default host port is loopback-only. Do not expose it directly to the internet.
+The service is published on loopback only. Do not expose the container port directly to the internet.
 
-## Deploy updates from GitHub
+## Enable public file sharing
 
-For an existing, clean checkout of `main`, run `sh scripts/deploy.sh`. It fetches and fast-forwards to `origin/main`, refuses changed tracked files or a target that tracks `.env`/`data`, then rebuilds and waits for the Compose health check. If native Git is unavailable, the script can use an ephemeral `alpine/git` container (it mounts the project directory; only use a trusted image). No webhook, automatic updates, or extra persistent service is needed. Runtime configuration and file storage remain local; the script never pushes or adds files. Review changes and keep a backup before updating.
+After setting up a trusted HTTPS reverse proxy and DNS, edit the existing `.env` file:
 
-## Anonymous inbox (optional)
+```dotenv
+APP_ORIGIN=https://drop.example.com
+PUBLIC_ORIGIN=https://drop.example.com
+PUBLIC_LINKS_ENABLED=1
+PUBLIC_INBOX_ENABLED=1
+```
 
-Set `PUBLIC_INBOX_ENABLED=1` in `.env` to make `/` on `PUBLIC_ORIGIN` (or `APP_ORIGIN` if unset) an upload-only page without a password. `/admin` on `APP_ORIGIN` remains password-protected, as do listing, downloading, deleting and link management. The inbox accepts at most 50 stored files, with a separate capacity of 256 MiB or 25% of total storage (whichever is smaller, configurable via `MAX_INBOX_BYTES`), the existing per-file and global limits, a 30-attempt/minute global inbox rate limit, and 24-hour retention. There is no malware scanning or sender verification. Treat incoming files as untrusted. Do not expose this endpoint unless you accept unsolicited uploads; the quotas limit storage use but cannot prevent all abuse or denial of service. Disable with `PUBLIC_INBOX_ENABLED=0` and recreate the container.
+Then run `docker compose up -d --force-recreate`. The home page becomes the public transfer composer; `/admin` retains password authentication. Prefer a separate private admin hostname or additional proxy access controls. If only `PUBLIC_LINKS_ENABLED` is enabled, administrators can create links but visitors cannot create their own transfers. With only `PUBLIC_INBOX_ENABLED` enabled, the home page is a private-delivery inbox instead.
 
-For a separate public host, allow `/`, `/api/inbox`, `/api/inbox/upload` and `/static/` on the public proxy only if the inbox is enabled; retain the private admin host, and separately allow token-based routes if needed. On a shared HTTPS host, the application enforces password authentication for admin APIs; consider additional proxy access controls. Verify origin, health, unauthenticated API rejection, file limits and proxy upload routing before use.
+Public users can select up to 20 files, choose an expiry time, and receive a single download link. Files and links from unfinished transfers expire after one hour. Completed transfers cannot be changed by link recipients. The link is displayed once after the transfer is finalized; copy it before leaving.
 
-## Public links
+### Reverse proxy checklist
 
-After verifying proxy routing and TLS, configure `APP_ORIGIN` as your private admin origin and `PUBLIC_ORIGIN` as your public HTTPS origin, then enable `PUBLIC_LINKS_ENABLED=1`. Keep the admin surface private or independently protected; a public reverse proxy on a separate host should forward only `/share`, `/receive`, `/static/` and `/api/public/` for the public share origin, plus the inbox routes above if explicitly enabled. See the [security and deployment guide](README.de.md#3-sp%C3%A4ter-kontrollierter-%C3%B6ffentlicher-betrieb-nicht-bestandteil-der-pilotinstallation) for the required precautions. Do not enable public upload links until you have tested your access controls, upload limits, proxy timeouts and deployment behavior.
+- Forward to the configured loopback port (default `127.0.0.1:8787`). Preserve the original Host header. Use a private shared network if the proxy runs in a separate container.
+- Use valid HTTPS certificates. Origins must exactly match the browser origins, with no trailing slash.
+- On a separate public host, allow only `/`, `/share`, `/receive`, `/static/`, `/api/public/` and `/api/inbox` (including its subroutes) as applicable. Keep the administration host restricted.
+- Configure request size limits according to `MAX_FILE_BYTES`, request/read timeouts, rate/connection limits and bandwidth controls. Stream upload requests instead of buffering untrusted files on the proxy. The smallest proxy or app size limit applies.
+- Never log request bodies, authorization headers or share tokens. Test unauthenticated admin API rejection, file limits, uploads, downloads and revocation before exposing the service.
 
-Links are bearer capabilities: anyone possessing a valid link can exercise the associated permission until expiry or revocation. Tokens are stored hashed and carried in a URL fragment, not a query string. Revocation does not cancel a download already in flight or remove previously downloaded copies. Received files are untrusted; **there is no integrated malware scanner**. Scan before opening, and do not execute or unpack unknown files automatically. This pilot does not provide end-to-end encryption, at-rest encryption, multiple admin accounts, resumable uploads or a security audit. It is not a backup solution.
-
-## Resource defaults
+### Limits
 
 | Setting | Default |
 |---|---:|
 | Container memory limit | 128 MiB |
-| Parallel uploads | 2 |
+| Parallel uploads | 2 (configurable to 1–4) |
 | Maximum file size | 200 MiB |
-| Storage quota | 2 GiB |
+| Total stored data | 2 GiB |
 | Maximum stored files | 2,000 |
+| Dedicated public upload storage | min(256 MiB, 25% of total) |
+| Public files across all transfers and inbox | 50 |
+| Public transfer file count | 20 |
+| Public transfer size | min(public storage quota, 2 GiB) |
+| Public transfer expiry | 1–24 hours |
 
-A development load test with two simultaneous 200 MiB uploads reached approximately 80 MiB of process RSS; results vary by host and are not directly comparable to Docker memory statistics. See [benchmarks and operating notes](README.de.md).
+Byte limits and the public quota are configurable in `.env`. Public upload attempts are limited to 30/minute globally; new transfers to 15/minute, with at most 10 unfinished transfers and 100 active links. These bounds are not a substitute for reverse proxy abuse protection. Empty files are not supported. Admin-created upload requests have separate per-link limits.
+
+## Security and privacy
+
+Links are bearer capabilities: anyone possessing a valid link can download the corresponding files until expiry or revocation. Tokens are hashed at rest and carried in a URL fragment; only the relevant transfer's files are accessible. Revoking a link cannot recall downloaded copies or interrupt a download already in flight.
+
+Uploaded files are stored outside the static web root under random identifiers and served as attachments. The server checks authorization, origin, quotas and file size. Use a dedicated data directory; do not mount other NAS folders into the service.
+
+**There is no integrated malware scanner, sender verification, end-to-end encryption or at-rest encryption.** Treat unknown files as untrusted and scan them before opening. The server operator can access stored files. Do not expose an anonymous upload service unless you accept the associated abuse risk; the limits reduce storage use but cannot prevent all abuse or denial of service. Disable public transfers with `PUBLIC_INBOX_ENABLED=0` and recreate the container. See [SECURITY.md](SECURITY.md) for reporting.
+
+## Deploy updates and maintain data
+
+For an existing, clean checkout of `main`:
+
+```sh
+sh scripts/deploy.sh
+```
+
+The script fast-forwards to `origin/main`, rejects tracked changes or a target that tracks `.env`/`data`, rebuilds the Compose service and waits for its health check. If native Git is unavailable, it can use an ephemeral `alpine/git` container. Review updates before deploying; no scheduler or webhook is installed.
+
+- Keep local `.env` and `data/` unchanged. The SQLite schema is updated additively on startup.
+- Run one application instance; sessions and pending upload reservations are process-local. Restarting signs administrators out but retains stored data and links.
+- Stop the container and back up the entire `data/` directory together if a temporary-data backup is needed. This is not a permanent file storage or backup service.
+- `docker compose down` stops the service without deleting bind-mounted data.
 
 ## Development
 
-Node.js 24.15+ (24.x). No `npm install` is needed for runtime or the integration tests.
+Node.js 24.15+ (24.x). No npm install is needed for runtime or the integration suite.
 
 ```sh
 npm test
 ```
 
-The integration suite covers authentication, origin/CSRF checks, file limits, permissions, revocation and concurrent upload reservations. The optional browser smoke test requires Playwright and Chromium. Docker runtime and public network configuration must also be verified on the target host.
+For browser smoke tests:
+
+```sh
+npm install --no-save --package-lock=false playwright@1.58.2
+npx playwright install chromium
+node test/browser-smoke.mjs
+```
+
+CI runs both suites. Tests cover authentication, origin checks, access isolation, transfer completion and expiry, ZIP structure, file and storage quotas, revocation and concurrent upload reservations. The browser test exercises desktop/mobile uploads and download flows. Always verify Docker and proxy behavior on the deployment host.
+
+A v0.1.1 development benchmark with two simultaneous 200 MiB uploads reached approximately 80 MiB of process RSS; this is historical, not a v0.3.0 production measurement. Reproduce using `test/memory-benchmark.py`.
+
+[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [German setup guide](README.de.md)
 
 ## License
 
-The bundled Inter and Martian Mono fonts use their included SIL Open Font Licenses (`public/fonts/OFL-*.txt`). The Celex mark identifies the Celex project.
-
-
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Inter and Martian Mono are bundled under their included SIL Open Font Licenses in `public/fonts/`. The Celex mark identifies the Celex project.

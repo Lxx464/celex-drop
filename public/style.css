@@ -124,3 +124,20 @@ dialog::backdrop { background: #000b; }
   .button, button, nav .subtle, .actions .button, .actions button { min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) { .button, button, nav .subtle { transition: none; } }
+
+/* Public transfer composer and recipient view. */
+.transfer-settings { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; }
+.transfer-settings .primary { width: 100%; margin-top: 16px; min-height: 44px; }
+#selected-files { margin: 24px 0 16px; }
+#selected-files .list-row:last-child { padding-bottom: 12px; }
+#transfer-result { border: 1px solid var(--line-hard); border-radius: var(--r-lg); background: var(--surface); padding: 24px; margin-top: 24px; }
+.transfer-result-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.transfer-result-head h2 { margin: 0; color: var(--text); font: 700 20px/1.25 var(--font-sans); text-transform: none; letter-spacing: -.02em; }
+.success-mark { display: grid; place-items: center; width: 30px; height: 30px; background: var(--accent); color: var(--accent-ink); border-radius: var(--r-md); font-size: 18px; }
+.link-field { display: flex; gap: 8px; align-items: stretch; margin: 8px 0; }
+.link-field input { flex: 1; min-width: 0; font-size: 12px; }
+.link-field button { flex-shrink: 0; }
+#new-transfer { margin-top: 8px; }
+#shared-files { margin-top: 24px; }
+.file-download { margin: 0; }
+@media (max-width: 480px) { .link-field { flex-direction: column; } #selected-files .list-row, #shared-files .list-row { flex-wrap: nowrap; align-items: center; } #selected-files .actions, #shared-files .actions { padding-left: 0; flex-basis: auto; } #transfer-result { padding: 16px; } }
