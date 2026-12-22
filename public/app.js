@@ -34,7 +34,7 @@ function row(icon,heading,meta,buttons=[]){const r=mk('div','list-row'),info=mk(
 const publicRoute=location.pathname==='/share'||location.pathname==='/receive';
 function mountQR(button,panel,input) {
   const canvas=panel.querySelector('canvas');let run=0;
-  function reset(){run++;show(panel,false);button.textContent='Show QR code';button.disabled=false;canvas.width=0;canvas.height=0;}
+  function reset(){run++;show(panel,false);button.textContent='Show QR code';button.setAttribute('aria-expanded','false');button.disabled=false;canvas.width=0;canvas.height=0;}
   button.addEventListener('click',async()=>{
     if(!panel.classList.contains('hidden')){reset();return;}
     const current=++run,url=input.value;if(!url)return;
@@ -43,10 +43,10 @@ function mountQR(button,panel,input) {
       const {default:qrcode}=await import('/static/vendor/qrcode.mjs');
       if(current!==run||input.value!==url)return;
       const qr=qrcode(0,'M');qr.addData(url,'Byte');qr.make();
-      const n=qr.getModuleCount(),scale=5;canvas.width=canvas.height=(n+8)*scale;
+      const n=qr.getModuleCount(),scale=4;canvas.width=canvas.height=(n+8)*scale;
       const ctx=canvas.getContext('2d');ctx.fillStyle='#FFFFFF';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#101010';
       for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(qr.isDark(y,x))ctx.fillRect((x+4)*scale,(y+4)*scale,scale,scale);
-      show(panel);button.textContent='Hide QR code';
+      show(panel);button.textContent='Hide QR code';button.setAttribute('aria-expanded','true');
     }catch{notice('Could not generate the QR code. Copy the link instead.',true);}
     finally{if(current===run)button.disabled=false;}
   });

@@ -1,13 +1,100 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark light"><title>Celex Drop — Share files</title><link rel="icon" href="/static/icon.svg"><link rel="stylesheet" href="/static/style.css"><script type="module" src="/static/app.js"></script></head>
-<body><header><a class="brand" href="/"><img alt="" src="/static/icon.svg"><span>Celex Drop</span></a></header>
-<main class="public-main transfer-main"><section id="inbox-view"><div id="drop-modes" class="mode-switch hidden" role="group" aria-label="Transfer mode"><button type="button" id="mode-send" aria-pressed="true">Send</button><button type="button" id="mode-request" aria-pressed="false">Request</button></div><h1 id="inbox-title">Share files</h1><p class="muted" id="inbox-desc">Upload your files and share one download link.</p>
-<div id="share-mode"><div id="transfer-compose"><div id="inbox-drop" class="drop-zone"><label class="button primary">Choose files<input id="inbox-files" type="file" multiple class="visually-hidden" disabled></label><span class="muted small">or drop them here</span><button id="paste-files" class="subtle hidden" type="button">Paste from clipboard</button></div>
-<p class="muted small" id="inbox-limit" aria-live="polite">Checking upload limits…</p>
-<div id="selected-files" class="hidden"><div class="section-head"><h2 id="selected-summary">Files</h2><button id="clear-files" type="button" class="subtle">Clear</button></div><div id="selected-list"></div></div>
-<div class="transfer-settings hidden" id="transfer-settings"><div class="settings-row"><label for="transfer-hours">Link expires after</label><select id="transfer-hours"><option value="1">1 hour</option><option value="6">6 hours</option><option value="24" selected>24 hours</option></select></div><button id="start-transfer" class="primary" type="button" disabled>Create link</button></div>
-<div id="inbox-list" aria-live="polite"></div></div>
-<section id="transfer-result" class="hidden" aria-live="polite"><div class="transfer-result-head"><span class="success-mark" aria-hidden="true">✓</span><h2>Link ready</h2></div><p id="transfer-result-meta" class="muted"></p><p id="transfer-partial" class="error-text small hidden"></p><label for="transfer-url">Download link</label><div class="link-field"><input id="transfer-url" type="text" readonly spellcheck="false"><button id="copy-transfer" class="primary" type="button">Copy link</button></div><p id="transfer-copy-status" role="status" class="small muted"></p><button id="show-transfer-qr" type="button">Show QR code</button><div id="transfer-qr" class="qr-panel hidden"><canvas aria-label="Download link QR code" role="img"></canvas><p class="muted small">Scan with another device to open the download link.</p></div><p class="muted small">Anyone with this link can download the files until it expires. Copy it now; it won't be shown again.</p><div id="transfer-success-list"></div><button id="new-transfer" type="button">Send more files</button></section></div>
-<div id="request-mode" class="hidden"><form id="request-drop-form" class="request-panel"><label for="request-drop-label">Request name (optional)</label><input id="request-drop-label" maxlength="100" placeholder="e.g. Project files"><label for="request-drop-hours">Link expires after</label><select id="request-drop-hours"><option value="1">1 hour</option><option value="6">6 hours</option><option value="24" selected>24 hours</option></select><p class="muted small" id="request-drop-limit"></p><button id="create-request-drop" class="primary" type="submit">Create request</button></form>
-<section id="request-drop-result" class="request-panel hidden"><div class="transfer-result-head"><span class="success-mark" aria-hidden="true">✓</span><h2>Request ready</h2></div><p id="request-drop-meta" class="muted"></p><label for="request-upload-url">Upload link — share with senders</label><div class="link-field"><input readonly id="request-upload-url" spellcheck="false"><button class="primary" id="copy-request-link" type="button">Copy link</button></div><p id="copy-request-status" class="small muted" role="status"></p><button id="show-request-qr" type="button">Show QR code</button><div id="request-qr" class="qr-panel hidden"><canvas aria-label="Upload link QR code" role="img"></canvas><p class="muted small">Scan to open the upload link.</p></div><div class="divider"></div><label for="request-collection-url">Private collection link — keep for yourself</label><div class="link-field"><input readonly id="request-collection-url" spellcheck="false"><button id="copy-collection-link" type="button">Copy link</button></div><p id="copy-collection-status" class="small muted" role="status"></p><p class="muted small">Anyone with the private collection link can download received files and close the request. Save it before leaving this page.</p><a id="open-collection" class="button primary" href="#" target="_blank" rel="noopener noreferrer">Open received files</a><button type="button" id="new-request-drop">New request</button></section></div>
-</section><div id="notice" role="status" class="notice hidden"></div></main></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Celex Drop — Share files</title>
+  <link rel="icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/"><img alt="" src="/static/icon.svg"><span>Celex Drop</span></a></header>
+  <main class="public-main transfer-main">
+    <section id="inbox-view">
+      <div class="page-heading">
+        <div class="heading-copy">
+          <h1 id="inbox-title">Share files</h1>
+          <p class="muted" id="inbox-desc">Upload your files and share one download link.</p>
+        </div>
+        <div id="drop-modes" class="mode-switch hidden" role="group" aria-label="Transfer mode">
+          <button type="button" id="mode-send" aria-pressed="true">Send</button>
+          <button type="button" id="mode-request" aria-pressed="false">Request</button>
+        </div>
+      </div>
+      <div id="share-mode">
+        <div id="transfer-compose" class="panel transfer-panel">
+          <div id="inbox-drop" class="drop-zone">
+            <label class="button primary">Choose files<input id="inbox-files" type="file" multiple class="visually-hidden" disabled></label>
+            <span class="muted small">or drop them here</span>
+            <button id="paste-files" class="subtle hidden" type="button">Paste from clipboard</button>
+          </div>
+          <p class="muted small limit-text" id="inbox-limit" aria-live="polite">Checking upload limits…</p>
+          <div id="selected-files" class="file-section hidden">
+            <div class="section-head"><h2 id="selected-summary">Files</h2><button id="clear-files" type="button" class="subtle">Clear</button></div>
+            <div id="selected-list" class="file-list"></div>
+          </div>
+          <div class="transfer-settings hidden" id="transfer-settings">
+            <div class="settings-row">
+              <label for="transfer-hours">Link expires after</label>
+              <select id="transfer-hours"><option value="1">1 hour</option><option value="6">6 hours</option><option value="24" selected>24 hours</option></select>
+            </div>
+            <button id="start-transfer" class="primary" type="button" disabled>Create link</button>
+          </div>
+          <div id="inbox-list" class="upload-list" aria-live="polite"></div>
+        </div>
+        <section id="transfer-result" class="panel result-panel hidden" aria-live="polite">
+          <div class="result-heading">
+            <div class="transfer-result-head"><span class="success-mark" aria-hidden="true">✓</span><h2>Link ready</h2></div>
+            <p id="transfer-result-meta" class="muted"></p>
+          </div>
+          <p id="transfer-partial" class="error-text small hidden"></p>
+          <div class="link-section">
+            <label for="transfer-url">Download link</label>
+            <div class="link-field"><input id="transfer-url" type="text" readonly spellcheck="false"><button id="copy-transfer" class="primary" type="button">Copy link</button></div>
+            <p id="transfer-copy-status" role="status" class="small muted copy-status"></p>
+            <button id="show-transfer-qr" type="button" aria-controls="transfer-qr" aria-expanded="false">Show QR code</button>
+            <div id="transfer-qr" class="qr-panel hidden"><canvas aria-label="Download link QR code" role="img"></canvas><p class="muted small">Scan with another device to open the download link.</p></div>
+            <p class="muted small link-help">Anyone with this link can download the files until it expires. Copy it now; it won't be shown again.</p>
+          </div>
+          <div id="transfer-success-list" class="file-list"></div>
+          <div class="result-actions"><button id="new-transfer" type="button">Send more files</button></div>
+        </section>
+      </div>
+      <div id="request-mode" class="hidden">
+        <form id="request-drop-form" class="panel request-panel">
+          <div class="field"><label for="request-drop-label">Request name (optional)</label><input id="request-drop-label" maxlength="100" placeholder="e.g. Project files"></div>
+          <div class="field"><label for="request-drop-hours">Link expires after</label><select id="request-drop-hours"><option value="1">1 hour</option><option value="6">6 hours</option><option value="24" selected>24 hours</option></select></div>
+          <p class="muted small limit-text" id="request-drop-limit"></p>
+          <button id="create-request-drop" class="primary" type="submit">Create request</button>
+        </form>
+        <section id="request-drop-result" class="panel result-panel hidden">
+          <div class="result-heading">
+            <div class="transfer-result-head"><span class="success-mark" aria-hidden="true">✓</span><h2>Request ready</h2></div>
+            <p id="request-drop-meta" class="muted"></p>
+          </div>
+          <div class="link-section">
+            <label for="request-upload-url">Upload link — share with senders</label>
+            <div class="link-field"><input readonly id="request-upload-url" spellcheck="false"><button class="primary" id="copy-request-link" type="button">Copy link</button></div>
+            <p id="copy-request-status" class="small muted copy-status" role="status"></p>
+            <button id="show-request-qr" type="button" aria-controls="request-qr" aria-expanded="false">Show QR code</button>
+            <div id="request-qr" class="qr-panel hidden"><canvas aria-label="Upload link QR code" role="img"></canvas><p class="muted small">Scan to open the upload link.</p></div>
+          </div>
+          <div class="link-section private-link">
+            <label for="request-collection-url">Private collection link — keep for yourself</label>
+            <div class="link-field"><input readonly id="request-collection-url" spellcheck="false"><button id="copy-collection-link" type="button">Copy link</button></div>
+            <p id="copy-collection-status" class="small muted copy-status" role="status"></p>
+            <p class="muted small link-help">Anyone with the private collection link can download received files and close the request. Save it before leaving this page.</p>
+          </div>
+          <div class="result-actions">
+            <a id="open-collection" class="button primary" href="#" target="_blank" rel="noopener noreferrer">Open received files</a>
+            <button type="button" id="new-request-drop">New request</button>
+          </div>
+        </section>
+      </div>
+    </section>
+    <div id="notice" role="status" class="notice hidden"></div>
+  </main>
+</body>
+</html>

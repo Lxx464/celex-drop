@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Refine spacing, layout hierarchy, form controls and responsive file lists across public transfers and administration.
+- Improve readable link fields, QR disclosure and small-screen controls without adding dependencies or changing access rules.
+
 ## 0.4.0
 
 - Generate QR codes locally for download and upload-request links.

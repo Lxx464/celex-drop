@@ -21,12 +21,48 @@ async function checkBrand(page, light=false){
   });
   assert.deepEqual(brand,{ink:'#101010',paper:'#F8F7F2',lime:'#E1FF24',background:light?'rgb(248, 247, 242)':'rgb(16, 16, 16)',inter:true,mono:true,mark:true,fits:true});
 }
+// Layout contracts: the same live state must remain usable at the Celex breakpoints.
+async function checkLayout(page,state,controls){
+  const viewport=page.viewportSize();
+  const originalMedia=await page.evaluate(()=>({
+    colorScheme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light',
+    reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches?'reduce':'no-preference'
+  }));
+  for(const scheme of ['dark','light']){
+    await page.emulateMedia({colorScheme:scheme,reducedMotion:'reduce'});
+    for(const width of [320,390,768,1280]){
+      await page.setViewportSize({width,height:900});
+      const report=await page.evaluate(async selectors=>{
+        await document.fonts.ready;
+        return {fits:document.documentElement.scrollWidth<=innerWidth,controls:selectors.map(selector=>{
+          const el=document.querySelector(selector),rect=el?.getBoundingClientRect();
+          return {selector,visible:Boolean(rect?.width&&rect?.height),inside:Boolean(rect&&rect.left>=0&&rect.right<=innerWidth+1),height:rect?.height};
+        })};
+      },controls);
+      assert.ok(report.fits,`${state} overflows at ${width}px / ${scheme}`);
+      for(const control of report.controls){
+        assert.ok(control.visible&&control.inside,`${state} ${control.selector} is clipped at ${width}px / ${scheme}`);
+        assert.ok(control.height>=44,`${state} ${control.selector} is too small at ${width}px / ${scheme}`);
+      }
+      if(process.env.SCREENSHOT_DIR&&(width===320||width===1280))await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`layout-${state}-${width}-${scheme}.png`),fullPage:true});
+    }
+  }
+  await page.setViewportSize(viewport);
+  await page.emulateMedia(originalMedia);
+}
 try{
   for(let i=0;i<80;i++){try{if((await fetch(base+'/health')).ok)break;}catch{}await new Promise(r=>setTimeout(r,25));}
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox']});
   const desktop=await browser.newContext({viewport:{width:1440,height:900},colorScheme:'dark',acceptDownloads:true});const page=await desktop.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base);await page.locator('#inbox-files').waitFor({state:'attached'});await page.getByText('Max.',{exact:false}).first().waitFor();await checkBrand(page);
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-inbox-desktop.png'),fullPage:true});
+  await checkLayout(page,'send',['#inbox-drop .primary','#paste-files','#transfer-hours','#start-transfer']);
+  const longName='very-long-file-name-'.repeat(9)+'report.txt';
+  await page.locator('#inbox-files').setInputFiles({name:longName,mimeType:'text/plain',buffer:Buffer.from('layout fixture')});
+  await page.locator('#selected-list').getByText(longName,{exact:true}).waitFor();
+  await checkLayout(page,'selection',['#selected-list .actions button','#start-transfer']);
+  await page.getByRole('button',{name:'Remove '+longName}).click();
+
   await page.evaluate(()=>{const data=new DataTransfer();data.setData('text/plain','Clipboard content');document.body.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));});
   await page.locator('#selected-list').getByText('clipboard.txt',{exact:true}).waitFor();await page.getByRole('button',{name:'Remove clipboard.txt'}).click();
   await page.evaluate(()=>{const data=new DataTransfer();data.items.add(new File([new Uint8Array([137,80,78,71])],'snapshot.png',{type:'image/png'}));document.body.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));});
@@ -38,12 +74,16 @@ try{
   await page.locator('#show-transfer-qr').click();await page.locator('#transfer-qr canvas').waitFor({state:'visible'});
   assert.equal(await page.locator('#transfer-qr canvas').evaluate(c=>c.width>100&&c.width===c.height&&c.getContext('2d').getImageData(0,0,1,1).data[0]===255),true);
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-transfer-result.png'),fullPage:true});
+  await checkLayout(page,'transfer-result',['#copy-transfer','#show-transfer-qr','#new-transfer']);
+  assert.equal(await page.locator('#show-transfer-qr').getAttribute('aria-expanded'),'true');
   assert.equal(await page.locator('a[href="/admin"]').count(),0);await page.goto(base+'/admin');await page.locator('#password').waitFor({state:'visible'});
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-admin-login.png'),fullPage:true});
   await page.locator('#password').fill(password);await page.locator('#login-form button[type=submit]').click();await page.locator('#dashboard').waitFor({state:'visible'});await page.locator('#file-list').getByText('Inbox Test.txt',{exact:true}).waitFor();await checkBrand(page);
+  await checkLayout(page,'dashboard',['#new-request','#drop-zone .primary','#retention','#refresh']);
   await page.locator('#files-input').setInputFiles({name:'Smoke Test.txt',mimeType:'text/plain',buffer:Buffer.from('Celex Drop test')});await page.locator('#file-list').getByText('Smoke Test.txt',{exact:true}).waitFor();
   await page.locator('#file-list .list-row').filter({hasText:'Smoke Test.txt'}).getByRole('button',{name:'Share'}).click();await page.locator('#grant-form button[type=submit]').click();await page.locator('#link-result').waitFor({state:'visible'});const share=await page.locator('#result-url').inputValue();await page.locator('#finish-link').click();
   const guest=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,colorScheme:'light',acceptDownloads:true});const guestPage=await guest.newPage();guestPage.on('pageerror',e=>errors.push(e.message));guestPage.on('response',r=>{if(r.url()===base+'/api/public/download'&&r.status()>=400)console.error('Public download failed:',r.status());});await guestPage.goto(base);await guestPage.getByRole('heading',{name:'Share files'}).waitFor();await guestPage.getByText('Max.',{exact:false}).first().waitFor();await checkBrand(guestPage,true);assert.equal(await guestPage.locator('a[href="/admin"]').count(),0);if(process.env.SCREENSHOT_DIR)await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-inbox-mobile.png'),fullPage:true});await guestPage.goto(transfer);await guestPage.getByRole('heading',{name:'2 files'}).waitFor();
+  await checkLayout(guestPage,'recipient',['#download-button','#shared-files .actions button']);
   const [single]=await Promise.all([guestPage.waitForEvent('download'),guestPage.getByRole('button',{name:'Download Inbox Test.txt'}).click()]);assert.equal(readFileSync(await single.path(),'utf8'),'anonymous upload');
   const [archive]=await Promise.all([guestPage.waitForEvent('download'),guestPage.getByRole('button',{name:'Download all (ZIP)'}).click()]);assert.equal(archive.suggestedFilename(),'Celex-Drop.zip');assert.equal(readFileSync(await archive.path()).readUInt32LE(0),0x04034b50);
   if(process.env.SCREENSHOT_DIR)await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-transfer-recipient.png'),fullPage:true});
@@ -54,12 +94,14 @@ try{
   if(process.env.SCREENSHOT_DIR){await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-desktop.png'),fullPage:true});await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-public-mobile.png'),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-dashboard-mobile.png'),fullPage:true});}
   assert.equal(await guestPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   const requestPage=await desktop.newPage();requestPage.on('pageerror',e=>errors.push(e.message));
-  await requestPage.goto(base);await requestPage.locator('#mode-request').click();await requestPage.locator('#request-drop-label').fill('Browser Request Test');await requestPage.locator('#create-request-drop').click();await requestPage.locator('#request-drop-result').waitFor({state:'visible'});
+  await requestPage.goto(base);await requestPage.locator('#mode-request').click();await checkLayout(requestPage,'request-form',['#request-drop-label','#request-drop-hours','#create-request-drop']);await requestPage.locator('#request-drop-label').fill('Browser Request Test');await requestPage.locator('#create-request-drop').click();await requestPage.locator('#request-drop-result').waitFor({state:'visible'});
   const sendLink=await requestPage.locator('#request-upload-url').inputValue(),collectLink=await requestPage.locator('#request-collection-url').inputValue();
   assert.match(sendLink,/\/receive#/);assert.match(collectLink,/\/share#/);assert.notEqual(new URL(sendLink).hash,new URL(collectLink).hash);
   await requestPage.locator('#show-request-qr').click();await requestPage.locator('#request-qr canvas').waitFor({state:'visible'});
   if(process.env.SCREENSHOT_DIR)await requestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'request-drop.png'),fullPage:true});
+  await checkLayout(requestPage,'request-result',['#copy-request-link','#copy-collection-link','#open-collection','#new-request-drop']);
   const collectPage=await desktop.newPage();collectPage.on('pageerror',e=>errors.push(e.message));await collectPage.goto(collectLink);await collectPage.locator('#collection-empty').waitFor({state:'visible'});
+  await checkLayout(collectPage,'collection-empty',['#refresh-collection','#close-collection']);
   await guestPage.goto(sendLink);await guestPage.getByRole('heading',{name:'Browser Request Test'}).waitFor();await guestPage.locator('#public-files').setInputFiles({name:'Requested.txt',mimeType:'text/plain',buffer:Buffer.from('Request Drop test')});await guestPage.getByText('✓ Requested.txt – uploaded').waitFor();
   await collectPage.locator('#refresh-collection').click();await collectPage.getByText('Requested.txt',{exact:true}).waitFor();const [received]=await Promise.all([collectPage.waitForEvent('download'),collectPage.getByRole('button',{name:'Download file'}).click()]);assert.equal(readFileSync(await received.path(),'utf8'),'Request Drop test');
   collectPage.once('dialog',d=>d.accept());await collectPage.locator('#close-collection').click();await collectPage.getByText('Uploads closed',{exact:true}).waitFor();
