@@ -88,3 +88,78 @@ test('Celex brand fonts and original signet are served locally with font CSP',as
     for(const name of ['OFL-inter.txt','OFL-martian-mono.txt']) assert.match(await fetch(local.base+'/static/fonts/'+name).then(r=>r.text()),/SIL OPEN FONT LICENSE/);
   }finally{await stop(local);}
 });
+
+test('anonymous multi-file transfers create one sealed, expiring link with isolated downloads and a valid ZIP',async()=>{
+  const local=await start(true,4,true);
+  try{
+    const b=local.base,form={'Content-Type':'application/x-www-form-urlencoded',Origin:b};
+    const create=(hours=24,origin=b)=>fetch(b+'/api/inbox/transfer',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({hours})});
+    const post=(route,t)=>fetch(b+route,{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t}});
+    const send=(t,name,contents)=>fetch(b+'/api/inbox/transfer/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(name)},body:contents});
+    const info=t=>fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+t}});
+    const download=(t,file)=>fetch(b+'/api/public/download',{method:'POST',headers:form,body:new URLSearchParams({token:t,file})});
+    const finish=t=>post('/api/inbox/transfer/finish',t);
+    const settings=await fetch(b+'/api/inbox').then(r=>r.json());
+    assert.equal(settings.sharing,true);assert.equal(settings.maxTransfer,25);assert.equal(settings.maxFiles,20);
+    assert.equal((await create(24,'https://evil.example')).status,403);assert.equal((await create(25)).status,400);
+    const empty=(await (await create()).json()).token;assert.equal((await finish(empty)).status,400);
+    const r=await create(6);assert.equal(r.status,201);const {token:t}=await r.json();
+    assert.equal((await info(t)).status,404);assert.equal((await send(t,'../a','a')).status,400);
+    const first=await send(t,'Grüße.txt','hello');assert.equal(first.status,201);const a=await first.json();
+    const second=await send(t,'Grüße.txt','world');assert.equal(second.status,201);const file2=await second.json();
+    assert.equal((await info(t)).status,404);assert.equal((await download(t,a.id)).status,404);
+    const other=(await (await create()).json()).token;const third=await send(other,'private.txt','no');assert.equal(third.status,201);const foreign=await third.json();
+    assert.equal((await send(t,'too much','x'.repeat(16))).status,507);
+    assert.equal((await finish(other)).status,200);
+    const final=await finish(t);assert.equal(final.status,200);const result=await final.json();
+    assert.equal(result.count,2);assert.equal(secretOf(result.link),t);assert.ok(Math.abs((result.expires-Date.now())-6*3600000)<1500);
+    assert.deepEqual(await (await finish(t)).json(),result);
+    assert.equal((await send(t,'late.txt','x')).status,409);
+    assert.equal((await download(t,foreign.id)).status,404);
+    assert.equal((await fetch(b+'/api/dashboard')).status,401);
+    const metadata=await (await info(t)).json();assert.deepEqual(new Set(metadata.files.map(f=>f.id)),new Set([a.id,file2.id]));
+    assert.equal(await (await download(t,a.id)).text(),'hello');
+    assert.equal(await (await download(t,file2.id)).text(),'world');
+    const zip=await download(t,'all');assert.equal(zip.status,200);assert.equal(zip.headers.get('content-type'),'application/zip');
+    const zipBytes=Buffer.from(await zip.arrayBuffer());
+    const end=zipBytes.length-22;assert.equal(zipBytes.readUInt32LE(end),0x06054b50);assert.equal(zipBytes.readUInt16LE(end+10),2);
+    let at=zipBytes.readUInt32LE(end+16);const names=[],values=[];
+    for(let i=0;i<2;i++){
+      assert.equal(zipBytes.readUInt32LE(at),0x02014b50);
+      const n=zipBytes.readUInt16LE(at+28),offset=zipBytes.readUInt32LE(at+42),bytes=zipBytes.readUInt32LE(at+24);
+      names.push(zipBytes.subarray(at+46,at+46+n).toString());assert.equal(zipBytes.readUInt32LE(offset),0x04034b50);
+      const start=offset+30+zipBytes.readUInt16LE(offset+26);values.push(zipBytes.subarray(start,start+bytes).toString());
+      // Known CRC32 values for "hello" and "world", independent of implementation.
+      assert.equal(zipBytes.readUInt32LE(at+16),values.at(-1)==='hello'?0x3610a686:0x3a771143);
+      at+=46+n;
+    }
+    assert.deepEqual(new Set(values),new Set(['hello','world']));assert.deepEqual(new Set(names),new Set(['Grüße.txt','Grüße (2).txt']));
+    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));
+    const g=db.prepare("SELECT id,hash FROM grants WHERE kind='share' AND hash<>'' AND file_id IS NULL ORDER BY used_bytes DESC").get();
+    assert.notEqual(g.hash,t);
+    db.prepare('UPDATE grants SET expires=? WHERE id=?').run(Date.now()-100,g.id);db.close();
+    assert.equal((await info(t)).status,404);
+    assert.equal((await download(t,'all')).status,404);
+  }finally{await stop(local);}
+});
+
+test('public transfer mode shares the existing public storage quota and admin revocation',async()=>{
+  const local=await start(true,4,true);
+  try{
+    const b=local.base,headers={Origin:b,'Content-Type':'application/json'};
+    const create=async()=>await (await fetch(b+'/api/inbox/transfer',{method:'POST',headers,body:'{"hours":1}'})).json();
+    const a=await create(),c=await create();
+    const send=(t)=>fetch(b+'/api/inbox/transfer/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','X-File-Name':'file.bin'},body:'x'.repeat(20)});
+    const responses=await Promise.all([send(a.token),send(c.token)]);
+    assert.equal(responses.filter(r=>r.status===201).length,1);assert.equal(responses.filter(r=>r.status===507).length,1);
+    const token=responses[0].status===201?a.token:c.token;
+    assert.equal((await fetch(b+'/api/inbox/transfer/finish',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+token}})).status,200);
+    const login=await fetch(b+'/api/login',{method:'POST',headers,body:JSON.stringify({password})});
+    const auth={Cookie:login.headers.get('set-cookie').split(';')[0],Origin:b,'X-CSRF-Token':(await login.json()).csrf};
+    const dash=await fetch(b+'/api/dashboard',{headers:auth}).then(r=>r.json());
+    assert.equal(dash.files.length,1);const id=dash.files[0].source.slice('inbox:'.length);
+    assert.equal((await fetch(b+'/api/grant/'+id,{method:'DELETE',headers:auth})).status,200);
+    assert.equal((await fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+token}})).status,404);
+    assert.equal((await fetch(b+'/api/inbox/transfer/finish',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+token}})).status,404);
+  }finally{await stop(local);}
+});

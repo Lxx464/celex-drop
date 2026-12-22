@@ -4,7 +4,8 @@ import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, existsSync, readdirSync, unlinkSync, renameSync, statSync, createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { Transform } from 'node:stream';
+import { Transform, Readable } from 'node:stream';
+import { crc32 } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +36,8 @@ const maxStorage = intEnv('MAX_STORAGE_BYTES', 2 * 1024 ** 3, maxFile, 1024 ** 4
 const maxInbox = intEnv('MAX_INBOX_BYTES', Math.max(1, Math.min(256 * 1024 ** 2, Math.floor(maxStorage / 4))), 1, maxStorage);
 const maxInboxFile = Math.min(maxInbox, maxFile);
 const inboxFileLimit = 50;
+const maxTransfer = Math.min(maxInbox, 2 * 1024 ** 3);
+const transferFileLimit = 20;
 const maxUploads = intEnv('MAX_CONCURRENT_UPLOADS', 2, 1, 4);
 const dataDir = path.resolve(env.DATA_DIR || path.join(root, 'data'));
 const blobs = path.join(dataDir, 'files');
@@ -44,7 +47,9 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=O
 CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, name TEXT NOT NULL, bytes INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, source TEXT);
 CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('share','request')), file_id TEXT REFERENCES files(id) ON DELETE CASCADE,
  label TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, max_files INTEGER NOT NULL DEFAULT 0, max_bytes INTEGER NOT NULL DEFAULT 0, used_files INTEGER NOT NULL DEFAULT 0, used_bytes INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS file_expiry ON files(expires);`);
+CREATE TABLE IF NOT EXISTS transfers(grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE, hours INTEGER NOT NULL, finalized INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS file_expiry ON files(expires);
+CREATE INDEX IF NOT EXISTS file_source ON files(source);`);
 const now = () => Date.now();
 const token = () => randomBytes(32).toString('base64url');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -87,78 +92,78 @@ function security(res) {
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
 }
 function json(res,status,body) { res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'}); res.end(JSON.stringify(body)); }
-function sameOrigin(req, expected) { if (req.headers.origin!==expected.origin) fail(403,'Ungültiger Ursprung.'); }
-function matchHost(req, expected) { if (!expected || req.headers.host!==expected.host) fail(404,'Nicht gefunden.'); }
+function sameOrigin(req, expected) { if (req.headers.origin!==expected.origin) fail(403,'Invalid request origin.'); }
+function matchHost(req, expected) { if (!expected || req.headers.host!==expected.host) fail(404,'Not found.'); }
 function auth(req) {
   const c=(req.headers.cookie||'').split(';').map(s=>s.trim()).find(s=>s.startsWith(cookieName+'='))?.slice(cookieName.length+1);
   const session=validToken(c)&&sessions.get(hash(c));
-  if (!session || session.expires<=now()) fail(401,'Bitte anmelden.');
+  if (!session || session.expires<=now()) fail(401,'Sign in required.');
   return {session,key:hash(c)};
 }
 function adminWrite(req) {
   sameOrigin(req,APP); const a=auth(req);
-  if (req.headers['x-csrf-token']!==a.session.csrf) fail(403,'Ungültiger CSRF-Token.');
+  if (req.headers['x-csrf-token']!==a.session.csrf) fail(403,'Invalid CSRF token.');
   return a;
 }
 function setCookie(res,value,maxAge) { res.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${APP.protocol==='https:'?'; Secure':''}`); }
 function throttle(key, max, duration) {
-  let r=rate.get(key); if (!r||r.until<=now()) { if(rate.size>=4096) fail(429,'Zu viele Anfragen.'); r={hits:0,until:now()+duration};rate.set(key,r); }
-  if (++r.hits>max) fail(429,'Zu viele Anfragen. Bitte später erneut versuchen.');
+  let r=rate.get(key); if (!r||r.until<=now()) { if(rate.size>=4096) fail(429,'Too many requests.'); r={hits:0,until:now()+duration};rate.set(key,r); }
+  if (++r.hits>max) fail(429,'Too many requests. Try again later.');
 }
 async function readBody(req,max=8192) {
   const arr=[]; let bytes=0;
-  for await (const chunk of req) { bytes+=chunk.length; if(bytes>max) fail(413,'Anfrage zu groß.'); arr.push(chunk); }
+  for await (const chunk of req) { bytes+=chunk.length; if(bytes>max) fail(413,'Request too large.'); arr.push(chunk); }
   return Buffer.concat(arr).toString('utf8');
 }
 async function bodyJson(req) {
-  if (req.headers['content-type']?.split(';')[0]!=='application/json') fail(415,'JSON erwartet.');
-  let b; try { b=JSON.parse(await readBody(req)); } catch(e) { if(e instanceof HttpError) throw e; fail(400,'Ungültige JSON-Daten.'); }
-  if (!b || typeof b!=='object' || Array.isArray(b)) fail(400,'Ungültige Daten.'); return b;
+  if (req.headers['content-type']?.split(';')[0]!=='application/json') fail(415,'Expected JSON.');
+  let b; try { b=JSON.parse(await readBody(req)); } catch(e) { if(e instanceof HttpError) throw e; fail(400,'Invalid JSON.'); }
+  if (!b || typeof b!=='object' || Array.isArray(b)) fail(400,'Invalid data.'); return b;
 }
-function bounded(value,min,max,label) { if(!Number.isSafeInteger(value)||value<min||value>max) fail(400,`Ungültiger Wert: ${label}.`); return value; }
+function bounded(value,min,max,label) { if(!Number.isSafeInteger(value)||value<min||value>max) fail(400,`Invalid value: ${label}.`); return value; }
 function safeName(raw) {
-  if (typeof raw!=='string') fail(400,'Dateiname fehlt.');
-  let n; try { n=decodeURIComponent(raw).normalize('NFC'); } catch { fail(400,'Ungültiger Dateiname.'); }
-  if (!n || n.length>180 || /[\x00-\x1f\x7f/\\\u202a-\u202e\u2066-\u2069]/u.test(n) || n==='.' || n==='..') fail(400,'Ungültiger Dateiname.');
+  if (typeof raw!=='string') fail(400,'Missing filename.');
+  let n; try { n=decodeURIComponent(raw).normalize('NFC'); } catch { fail(400,'Invalid filename.'); }
+  if (!n || n.length>180 || /[\x00-\x1f\x7f/\\\u202a-\u202e\u2066-\u2069]/u.test(n) || n==='.' || n==='..') fail(400,'Invalid filename.');
   return n;
 }
 function bearer(req) { const m=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization||''); return m?.[1]; }
-function grantOr404(t,kind) { const g=getGrant(t,kind); if(!g) fail(404,'Link ungültig, abgelaufen oder widerrufen.'); return g; }
+function grantOr404(t,kind) { const g=getGrant(t,kind); if(!g) fail(404,'Link is invalid, expired or revoked.'); return g; }
 function used() { return Number(db.prepare('SELECT COALESCE(SUM(bytes),0) AS n FROM files').get().n); }
 function publicInfo(g) { return {id:g.id,kind:g.kind,label:g.label,created:g.created,expires:g.expires,revoked:Boolean(g.revoked),max_files:g.max_files,max_bytes:g.max_bytes,used_files:g.used_files,used_bytes:g.used_bytes,file_id:g.file_id}; }
 async function upload(req, grant=null, inbox=false) {
-  if(req.headers['content-type']!=='application/octet-stream') fail(415,'Binärdatei erwartet.');
+  if(req.headers['content-type']!=='application/octet-stream') fail(415,'Expected a binary file.');
   const bytes=Number(req.headers['content-length']);
-  if(!Number.isSafeInteger(bytes)||bytes<1) fail(411,'Dateigröße fehlt oder Datei ist leer.');
-  if(bytes>(inbox?maxInboxFile:maxFile)) fail(413,'Datei überschreitet das Größenlimit.');
+  if(!Number.isSafeInteger(bytes)||bytes<1) fail(411,'Missing file size or empty file.');
+  if(bytes>(inbox?maxInboxFile:maxFile)) fail(413,'File exceeds the size limit.');
   const name=safeName(req.headers['x-file-name']);
-  const retention=inbox ? 86400000 : grant ? 7*86400000 : bounded(Number(req.headers['x-retention-hours']||168),1,720,'Speicherdauer')*3600000;
-  if(activeUploads>=maxUploads) fail(429,'Zu viele laufende Uploads.');
-  if(db.prepare('SELECT COUNT(*) AS n FROM files').get().n+activeUploads>=2000) fail(507,'Dateianzahl-Limit erreicht.');
-  if(used()+reservedBytes+bytes>maxStorage) fail(507,'Speicherlimit erreicht.');
+  const retention=inbox && grant ? Math.max(0,grant.expires-now()) : inbox ? 86400000 : grant ? 7*86400000 : bounded(Number(req.headers['x-retention-hours']||168),1,720,'Retention')*3600000;
+  if(activeUploads>=maxUploads) fail(429,'Too many uploads in progress.');
+  if(db.prepare('SELECT COUNT(*) AS n FROM files').get().n+activeUploads>=2000) fail(507,'File count limit reached.');
+  if(used()+reservedBytes+bytes>maxStorage) fail(507,'Storage limit reached.');
   if(inbox){
-    const q=db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS bytes FROM files WHERE source='inbox'").get();
-    if(q.n+inboxActiveUploads>=inboxFileLimit||q.bytes+inboxReservedBytes+bytes>maxInbox) fail(507,'Der öffentliche Eingang ist voll. Bitte später erneut versuchen.');
+    const q=db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS bytes FROM files WHERE source='inbox' OR source LIKE 'inbox:%'").get();
+    if(q.n+inboxActiveUploads>=inboxFileLimit||q.bytes+inboxReservedBytes+bytes>maxInbox) fail(507,'Public upload storage is full. Try again later.');
   }
   const p=grant ? (pending.get(grant.id)||{files:0,bytes:0}):null;
-  if(grant&&(grant.used_files+p.files+1>grant.max_files||grant.used_bytes+p.bytes+bytes>grant.max_bytes)) fail(413,'Upload-Limit dieses Links erreicht.');
+  if(grant&&(grant.used_files+p.files+1>grant.max_files||grant.used_bytes+p.bytes+bytes>grant.max_bytes)) fail(413,'This link has reached its upload limit.');
   if(p){p.files++;p.bytes+=bytes;pending.set(grant.id,p);}
   activeUploads++; reservedBytes+=bytes;
   if(inbox){inboxActiveUploads++;inboxReservedBytes+=bytes;}
   const id=randomUUID(), part=blobPath(id)+'.part';
   let actual=0, moved=false;
   try {
-    const meter=new Transform({highWaterMark:16*1024, transform(chunk,enc,cb){actual+=chunk.length; if(actual>bytes||actual>maxFile) cb(new HttpError(413,'Datei zu groß.')); else cb(null,chunk);}});
+    const meter=new Transform({highWaterMark:16*1024, transform(chunk,enc,cb){actual+=chunk.length; if(actual>bytes||actual>maxFile) cb(new HttpError(413,'File too large.')); else cb(null,chunk);}});
     await pipeline(req,meter,createWriteStream(part,{mode:0o600,flags:'wx',highWaterMark:16*1024}));
-    if(actual!==bytes) fail(400,'Unvollständiger Upload.');
+    if(actual!==bytes) fail(400,'Incomplete upload.');
     if(grant){
       const current=db.prepare('SELECT * FROM grants WHERE id=? AND revoked=0 AND expires>?').get(grant.id,now());
-      if(!current||current.used_files+1>current.max_files||current.used_bytes+bytes>current.max_bytes) fail(409,'Upload-Link ist nicht mehr verfügbar.');
+      if(!current||(inbox&&db.prepare('SELECT finalized FROM transfers WHERE grant_id=?').get(grant.id)?.finalized!==0)||current.used_files+1>current.max_files||current.used_bytes+bytes>current.max_bytes) fail(409,'Upload link is no longer available.');
     }
     renameSync(part,blobPath(id)); moved=true;
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare('INSERT INTO files VALUES (?,?,?,?,?,?)').run(id,name,bytes,now(),now()+retention,inbox?'inbox':grant?.id||null);
+      db.prepare('INSERT INTO files VALUES (?,?,?,?,?,?)').run(id,name,bytes,now(),inbox&&grant?grant.expires:now()+retention,inbox?(grant?'inbox:'+grant.id:'inbox'):grant?.id||null);
       if(grant) db.prepare('UPDATE grants SET used_files=used_files+1,used_bytes=used_bytes+? WHERE id=?').run(bytes,grant.id);
       db.exec('COMMIT');
     } catch(e){db.exec('ROLLBACK');throw e;}
@@ -172,14 +177,64 @@ async function upload(req, grant=null, inbox=false) {
     if(p){p.files--;p.bytes-=bytes;if(!p.files)pending.delete(grant.id);}
   }
 }
+function transferFiles(g) {
+  const t=db.prepare('SELECT finalized FROM transfers WHERE grant_id=?').get(g.id);
+  if(!t?.finalized) fail(404,'Transfer unavailable.');
+  const files=db.prepare('SELECT * FROM files WHERE source=? AND expires>? ORDER BY created,id').all('inbox:'+g.id,now());
+  if(!files.length) fail(404,'Files unavailable.');
+  return files;
+}
+function transferGrant(req) {
+  const g=grantOr404(bearer(req),'share');
+  const t=db.prepare('SELECT * FROM transfers WHERE grant_id=?').get(g.id);
+  if(!t) fail(404,'Transfer unavailable.');
+  return {g,t};
+}
+function activeGrantCount() {return db.prepare('SELECT COUNT(*) AS n FROM grants WHERE expires>? AND revoked=0').get(now()).n;}
+function checkedBlob(f) {
+  if(!f) fail(404,'File unavailable.');
+  let s; try{s=statSync(blobPath(f.id));}catch{fail(404,'File unavailable.');}
+  if(!s.isFile()||s.size!==f.bytes) fail(404,'File unavailable.');
+  return blobPath(f.id);
+}
 function download(res,f) {
-  if(!f) fail(404,'Datei nicht verfügbar.');
-  let s; try{s=statSync(blobPath(f.id));}catch{fail(404,'Datei nicht verfügbar.');}
-  if(!s.isFile()||s.size!==f.bytes) fail(404,'Datei nicht verfügbar.');
+  const file=checkedBlob(f);
   const safe=f.name.replace(/[^\x20-\x7e]|["\\]/g,'_');
   const utf=encodeURIComponent(f.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
   res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':f.bytes,'Content-Disposition':`attachment; filename="${safe}"; filename*=UTF-8''${utf}`});
-  const stream=createReadStream(blobPath(f.id));stream.on('error',()=>res.destroy());res.on('close',()=>stream.destroy());stream.pipe(res);
+  const stream=createReadStream(file);stream.on('error',()=>res.destroy());res.on('close',()=>stream.destroy());stream.pipe(res);
+}
+// ZIP32, stored entries; streams use bounded memory and never create a second disk copy.
+function zipNames(files) {
+  const seen=new Set();
+  return files.map(f=>{
+    let name=f.name.replace(/[<>:"|?*]/g,'_').replace(/[. ]+$/g,'')||'File';
+    if(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(name))name='_'+name;
+    const ext=path.extname(name),stem=name.slice(0,name.length-ext.length);
+    for(let i=2;seen.has(name.toLocaleLowerCase('en-US'));i++)name=stem+' ('+i+')'+ext;
+    seen.add(name.toLocaleLowerCase('en-US'));
+    return {f,name:Buffer.from(name),file:checkedBlob(f)};
+  });
+}
+async function* zipStream(entries) {
+  const central=[];let offset=0;
+  for(const {f,name,file} of entries) {
+    const local=Buffer.alloc(30);local.writeUInt32LE(0x04034b50,0);local.writeUInt16LE(20,4);local.writeUInt16LE(0x0808,6);local.writeUInt16LE(33,12);local.writeUInt16LE(name.length,26);
+    yield local;yield name;
+    let crc=0,total=0;
+    for await(const chunk of createReadStream(file,{highWaterMark:64*1024})){total+=chunk.length;crc=crc32(chunk,crc);yield chunk;}
+    if(total!==f.bytes)throw new Error('File changed during ZIP download');
+    const desc=Buffer.alloc(16);desc.writeUInt32LE(0x08074b50,0);desc.writeUInt32LE(crc,4);desc.writeUInt32LE(total,8);desc.writeUInt32LE(total,12);yield desc;
+    const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50,0);c.writeUInt16LE(20,4);c.writeUInt16LE(20,6);c.writeUInt16LE(0x0808,8);c.writeUInt16LE(33,14);c.writeUInt32LE(crc,16);c.writeUInt32LE(total,20);c.writeUInt32LE(total,24);c.writeUInt16LE(name.length,28);c.writeUInt32LE(offset,42);
+    central.push(c,name);offset+=local.length+name.length+total+desc.length;
+  }
+  let bytes=0;for(const c of central){bytes+=c.length;yield c;}
+  const end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50,0);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);end.writeUInt32LE(bytes,12);end.writeUInt32LE(offset,16);yield end;
+}
+async function downloadZip(res,files) {
+  const entries=zipNames(files);
+  res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="Celex-Drop.zip"'});
+  await pipeline(Readable.from(zipStream(entries),{objectMode:false}),res);
 }
 const staticFiles=new Map([['/static/app.js',['app.js','text/javascript; charset=utf-8']],['/static/style.css',['style.css','text/css; charset=utf-8']],['/static/icon.svg',['icon.svg','image/svg+xml']],
   ...['inter-brand-regular.woff2','inter-brand-bold.woff2','martian-mono-875.woff2'].map(name=>[`/static/fonts/${name}`,[`fonts/${name}`,'font/woff2']]),
@@ -189,19 +244,55 @@ const server=http.createServer(async(req,res)=>{
   security(res);
   try {
     // Never use forwarding headers for authentication or target-origin checks.
-    if(!req.url.startsWith('/')||req.url.startsWith('//')) fail(400,'Ungültige Anfrage.');
+    if(!req.url.startsWith('/')||req.url.startsWith('//')) fail(400,'Invalid request.');
     const url=new URL(req.url,'http://localhost'); const p=url.pathname, method=req.method;
     if(method==='GET'&&p==='/health') return json(res,200,{ok:true});
-    if(method==='GET'&&staticFiles.has(p)) { if(req.headers.host!==APP.host&&req.headers.host!==PUBLIC?.host&&req.headers.host!==INBOX?.host) fail(404,'Nicht gefunden.'); return staticResponse(res,...staticFiles.get(p)); }
+    if(method==='GET'&&staticFiles.has(p)) { if(req.headers.host!==APP.host&&req.headers.host!==PUBLIC?.host&&req.headers.host!==INBOX?.host) fail(404,'Not found.'); return staticResponse(res,...staticFiles.get(p)); }
     if(method==='GET'&&p==='/'&&INBOX&&req.headers.host===INBOX.host) return staticResponse(res,'inbox.html','text/html; charset=utf-8');
-    if(p==='/api/inbox'||p==='/api/inbox/upload') {
+    if(p==='/api/inbox'||p.startsWith('/api/inbox/')) {
       matchHost(req,INBOX);
-      if(method==='GET'&&p==='/api/inbox') return json(res,200,{maxFile:maxInboxFile,retentionHours:24,adminAtSameOrigin:INBOX.host===APP.host});
+      if(method==='GET'&&p==='/api/inbox') return json(res,200,{maxFile:PUBLIC?Math.min(maxInboxFile,maxTransfer):maxInboxFile,retentionHours:24,adminAtSameOrigin:INBOX.host===APP.host,...(PUBLIC?{sharing:true,maxTransfer,maxFiles:transferFileLimit}:{})});
+      if(method==='POST'&&p==='/api/inbox/transfer') {
+        sameOrigin(req,INBOX);if(!PUBLIC)fail(404,'Sharing is disabled.');throttle('transfer-create',15,60000);
+        const b=await bodyJson(req),hours=bounded(b.hours,1,24,'Expiry');
+        if(activeGrantCount()>=100||db.prepare('SELECT COUNT(*) AS n FROM transfers t JOIN grants g ON t.grant_id=g.id WHERE t.finalized=0 AND g.revoked=0 AND g.expires>?').get(now()).n>=10)fail(429,'Too many unfinished transfers.');
+        const secret=token(),id=randomUUID(),created=now();
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          db.prepare('INSERT INTO grants(id,hash,kind,label,created,expires,max_files,max_bytes) VALUES(?,?,?,?,?,?,?,?)').run(id,hash(secret),'share','Public transfer',created,created+3600000,transferFileLimit,maxTransfer);
+          db.prepare('INSERT INTO transfers(grant_id,hours) VALUES(?,?)').run(id,hours);
+          db.exec('COMMIT');
+        }catch(e){db.exec('ROLLBACK');throw e;}
+        return json(res,201,{token:secret});
+      }
+      if(method==='POST'&&p==='/api/inbox/transfer/upload') {
+        sameOrigin(req,INBOX);const {g,t}=transferGrant(req);if(t.finalized)fail(409,'Transfer is complete.');
+        throttle('inbox',30,60000);return json(res,201,await upload(req,g,true));
+      }
+      if(method==='POST'&&p==='/api/inbox/transfer/finish') {
+        sameOrigin(req,INBOX);const {g,t}=transferGrant(req);
+        if(!t.finalized){
+          if(pending.has(g.id))fail(409,'Uploads are still in progress.');
+          const n=db.prepare('SELECT COUNT(*) AS n FROM files WHERE source=? AND expires>?').get('inbox:'+g.id,now()).n;
+          if(!n){db.prepare('DELETE FROM grants WHERE id=?').run(g.id);fail(400,'No files uploaded.');}
+          const expires=now()+t.hours*3600000;
+          db.exec('BEGIN IMMEDIATE');
+          try{
+            db.prepare('UPDATE grants SET expires=?,label=? WHERE id=?').run(expires,n===1?'Public transfer (1 file)':`Public transfer (${n} files)`,g.id);
+            db.prepare('UPDATE files SET expires=? WHERE source=?').run(expires,'inbox:'+g.id);
+            db.prepare('UPDATE transfers SET finalized=1 WHERE grant_id=?').run(g.id);
+            db.exec('COMMIT');
+          }catch(e){db.exec('ROLLBACK');throw e;}
+          g.expires=expires;
+        }
+        const files=transferFiles(g).map(({name,bytes})=>({name,bytes}));
+        return json(res,200,{link:`${PUBLIC.origin}/share#${bearer(req)}`,expires:g.expires,count:files.length,files});
+      }
       if(method==='POST'&&p==='/api/inbox/upload') {
         sameOrigin(req,INBOX);throttle('inbox',30,60000);await upload(req,null,true);
         return json(res,201,{ok:true});
       }
-      fail(404,'Nicht gefunden.');
+      fail(404,'Not found.');
     }
     if(p==='/share'||p==='/receive'||p.startsWith('/api/public/')) {
       matchHost(req,PUBLIC);
@@ -211,21 +302,36 @@ const server=http.createServer(async(req,res)=>{
         return staticResponse(res,'public.html','text/html; charset=utf-8');
       }
       // Token authorization is independent from admin cookies. No CORS is offered.
-      if(method==='GET'&&p==='/api/public/share') { const g=grantOr404(bearer(req),'share'); const f=getFile(g.file_id||''); if(!f) fail(404,'Datei nicht verfügbar.'); return json(res,200,{name:f.name,bytes:f.bytes,expires:Math.min(f.expires,g.expires)}); }
-      if(method==='POST'&&p==='/api/public/download') { sameOrigin(req,PUBLIC); if(req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded') fail(415,'Ungültige Anfrage.');const params=new URLSearchParams(await readBody(req,256)); const g=grantOr404(params.get('token'),'share'); return download(res,getFile(g.file_id||'')); }
+      if(method==='GET'&&p==='/api/public/share') {
+        const g=grantOr404(bearer(req),'share');
+        if(!g.file_id){
+          const files=transferFiles(g).map(({id,name,bytes})=>({id,name,bytes}));
+          return json(res,200,{name:files.length===1?files[0].name:`${files.length} files`,files,bytes:files.reduce((n,f)=>n+f.bytes,0),expires:g.expires});
+        }
+        const f=getFile(g.file_id);if(!f)fail(404,'File unavailable.');return json(res,200,{name:f.name,bytes:f.bytes,expires:Math.min(f.expires,g.expires)});
+      }
+      if(method==='POST'&&p==='/api/public/download') {
+        sameOrigin(req,PUBLIC);if(req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded')fail(415,'Invalid request.');
+        const params=new URLSearchParams(await readBody(req,256)),g=grantOr404(params.get('token'),'share');
+        if(g.file_id)return download(res,getFile(g.file_id));
+        const files=transferFiles(g);
+        if(params.get('file')==='all')return await downloadZip(res,files);
+        const f=files.find(f=>f.id===params.get('file'))||(files.length===1&&!params.has('file')?files[0]:null);
+        return download(res,f);
+      }
       if(method==='GET'&&p==='/api/public/request') { const g=grantOr404(bearer(req),'request'); return json(res,200,{label:g.label,expires:g.expires,remainingFiles:Math.max(0,g.max_files-g.used_files),remainingBytes:Math.max(0,g.max_bytes-g.used_bytes),maxFile}); }
       if(method==='POST'&&p==='/api/public/upload') { sameOrigin(req,PUBLIC); const g=grantOr404(bearer(req),'request'); throttle('upload:'+g.id,30,60000); return json(res,201,await upload(req,g)); }
-      fail(404,'Nicht gefunden.');
+      fail(404,'Not found.');
     }
     matchHost(req,APP);
     if(method==='GET'&&(p==='/'||p==='/admin')) return staticResponse(res,'index.html','text/html; charset=utf-8');
     if(method==='POST'&&p==='/api/login') {
       sameOrigin(req,APP);throttle('login',15,60000);
       const b=await bodyJson(req);const password=typeof b.password==='string'?b.password:'';
-      if(password.length>256)fail(400,'Ungültige Eingabe.');if(activeLogins>=1)fail(429,'Bitte später erneut versuchen.');
+      if(password.length>256)fail(400,'Invalid input.');if(activeLogins>=1)fail(429,'Try again later.');
       activeLogins++;let candidate;try{candidate=await scryptAsync(password,salt,32);}finally{activeLogins--;}
-      if(!timingSafeEqual(candidate,passwordHash)) fail(401,'Falsches Passwort.');
-      if(sessions.size>=64)fail(429,'Zu viele aktive Sitzungen.');const t=token(), csrf=token();sessions.set(hash(t),{csrf,expires:now()+12*3600000});setCookie(res,t,43200);return json(res,200,{csrf});
+      if(!timingSafeEqual(candidate,passwordHash)) fail(401,'Incorrect password.');
+      if(sessions.size>=64)fail(429,'Too many active sessions.');const t=token(), csrf=token();sessions.set(hash(t),{csrf,expires:now()+12*3600000});setCookie(res,t,43200);return json(res,200,{csrf});
     }
     if(method==='GET'&&p==='/api/session') { const a=auth(req);return json(res,200,{csrf:a.session.csrf}); }
     if(method==='GET'&&p==='/api/dashboard') {
@@ -235,23 +341,23 @@ const server=http.createServer(async(req,res)=>{
     if(method==='GET'&&p.startsWith('/api/file/')) {auth(req);return download(res,getFile(p.slice('/api/file/'.length)));}
     if(method==='POST'&&p==='/api/logout') {const a=adminWrite(req);sessions.delete(a.key);setCookie(res,'',0);return json(res,200,{ok:true});}
     if(method==='POST'&&p==='/api/upload') {adminWrite(req);return json(res,201,await upload(req));}
-    if(method==='DELETE'&&p.startsWith('/api/file/')) {adminWrite(req);const f=getFile(p.slice('/api/file/'.length));if(!f)fail(404,'Datei nicht verfügbar.');removeFile(f.id);return json(res,200,{ok:true});}
+    if(method==='DELETE'&&p.startsWith('/api/file/')) {adminWrite(req);const f=getFile(p.slice('/api/file/'.length));if(!f)fail(404,'File unavailable.');removeFile(f.id);return json(res,200,{ok:true});}
     if(method==='POST'&&p==='/api/grants') {
-      adminWrite(req);if(!PUBLIC)fail(403,'Externe Links sind deaktiviert.');const b=await bodyJson(req);
-      if(!['share','request'].includes(b.kind))fail(400,'Ungültiger Linktyp.');
-      const expires=now()+bounded(b.hours,1,168,'Gültigkeit')*3600000;
+      adminWrite(req);if(!PUBLIC)fail(403,'External links are disabled.');const b=await bodyJson(req);
+      if(!['share','request'].includes(b.kind))fail(400,'Invalid link type.');
+      const expires=now()+bounded(b.hours,1,168,'Expiry')*3600000;
       let file=null, label='', count=0, bytes=0;
-      if(b.kind==='share'){file=getFile(b.fileId||'');if(!file)fail(404,'Datei nicht verfügbar.');label=file.name;}
-      else {label=typeof b.label==='string'?b.label.trim():'';if(!label||label.length>100||/[\x00-\x1f\x7f]/.test(label))fail(400,'Bitte gültigen Namen eingeben.');count=bounded(b.maxFiles,1,20,'Dateianzahl');bytes=bounded(b.maxBytes,1,maxStorage,'Gesamtgröße');}
-      if(db.prepare('SELECT COUNT(*) AS n FROM grants WHERE expires>? AND revoked=0').get(now()).n>=100)fail(429,'Zu viele aktive Links.');
+      if(b.kind==='share'){file=getFile(b.fileId||'');if(!file)fail(404,'File unavailable.');label=file.name;}
+      else {label=typeof b.label==='string'?b.label.trim():'';if(!label||label.length>100||/[\x00-\x1f\x7f]/.test(label))fail(400,'Enter a valid name.');count=bounded(b.maxFiles,1,20,'File count');bytes=bounded(b.maxBytes,1,maxStorage,'Total size');}
+      if(activeGrantCount()>=100)fail(429,'Too many active links.');
       const t=token(), id=randomUUID(), end=file?Math.min(expires,file.expires):expires;
       db.prepare('INSERT INTO grants(id,hash,kind,file_id,label,created,expires,max_files,max_bytes) VALUES(?,?,?,?,?,?,?,?,?)').run(id,hash(t),b.kind,file?.id||null,label,now(),end,count,bytes);
       return json(res,201,{id,link:`${PUBLIC.origin}/${b.kind==='share'?'share':'receive'}#${t}`,expires:end});
     }
-    if(method==='DELETE'&&p.startsWith('/api/grant/')) {adminWrite(req);const id=p.slice('/api/grant/'.length);if(!idPattern.test(id))fail(404,'Link nicht gefunden.');const result=db.prepare('UPDATE grants SET revoked=1 WHERE id=?').run(id);if(!result.changes)fail(404,'Link nicht gefunden.');return json(res,200,{ok:true});}
-    fail(404,'Nicht gefunden.');
+    if(method==='DELETE'&&p.startsWith('/api/grant/')) {adminWrite(req);const id=p.slice('/api/grant/'.length);if(!idPattern.test(id))fail(404,'Link not found.');const result=db.prepare('UPDATE grants SET revoked=1 WHERE id=?').run(id);if(!result.changes)fail(404,'Link not found.');return json(res,200,{ok:true});}
+    fail(404,'Not found.');
   } catch(e) {
-    if(!res.headersSent&&!res.destroyed){if(e instanceof HttpError)json(res,e.status,{error:e.message});else{console.error('Request failed:',e.code||e.name);json(res,500,{error:'Serverfehler.'});}}
+    if(!res.headersSent&&!res.destroyed){if(e instanceof HttpError)json(res,e.status,{error:e.message});else{console.error('Request failed:',e.code||e.name);json(res,500,{error:'Server error.'});}}
     else if(!res.writableEnded)res.destroy();
   }
 });
