@@ -104,6 +104,8 @@ if($('inbox-view')){
     }
   } catch(e) { $('inbox-limit').textContent=e.message;notice(e.message,true); }
 }else if(publicRoute){
+  // Navigating between two share URLs may only change the fragment. Reauthorize and discard the previous view.
+  window.addEventListener('hashchange',()=>location.reload());
   const secret=location.hash.slice(1),kind=location.pathname==='/share'?'share':'request';
   const h={Authorization:`Bearer ${secret}`};let state;
   async function refreshPublic(){state=await api(`/api/public/${kind}`,{headers:h});return state;}
