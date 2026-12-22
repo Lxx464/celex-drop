@@ -2,7 +2,7 @@
 
 A small, self-hosted file transfer service for computers, phones and NAS devices. Upload files, download them from your other devices, create expiring download links, or receive files through limited upload requests.
 
-**Early pilot — v0.2.0.** There are no third-party runtime npm dependencies. Public links and the anonymous inbox are explicitly disabled by default. The dashboard currently uses German interface text and automatically follows the browser's light/dark appearance preference.
+**Early pilot — v0.2.1.** There are no third-party runtime npm dependencies. Public links and the anonymous inbox are explicitly disabled by default. The dashboard currently uses German interface text and automatically follows the browser's light/dark appearance preference.
 
 [German setup and security guide](README.de.md)
 
@@ -13,7 +13,7 @@ A small, self-hosted file transfer service for computers, phones and NAS devices
 - Expiring, revocable download links and external upload requests
 - Per-request file-count/byte quotas, per-file and total storage limits
 - Automatic expiry and cleanup of temporary files
-- Responsive light and dark interface
+- Responsive Celex Brand System 1.0 interface (Ink, Paper, Lime and the original nine-dot mark), with local Inter and Martian Mono WOFF2 fonts
 - A single small Docker service with built-in SQLite; no separate database
 
 ## Quick start (private pilot)
@@ -85,5 +85,8 @@ npm test
 The integration suite covers authentication, origin/CSRF checks, file limits, permissions, revocation and concurrent upload reservations. The optional browser smoke test requires Playwright and Chromium. Docker runtime and public network configuration must also be verified on the target host.
 
 ## License
+
+The bundled Inter and Martian Mono fonts use their included SIL Open Font Licenses (`public/fonts/OFL-*.txt`). The Celex mark identifies the Celex project.
+
 
 MIT. See [LICENSE](LICENSE).
