@@ -5,6 +5,7 @@ import {mkdtempSync,rmSync,readdirSync,writeFileSync,readFileSync,mkdirSync,copy
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
 import net from 'node:net';
 import http from 'node:http';
 const password='private-test-password-2026';
@@ -112,15 +113,15 @@ test('anonymous multi-file transfers create one sealed, expiring link with isola
     assert.equal((await send(t,'too much','x'.repeat(16))).status,507);
     assert.equal((await finish(other)).status,200);
     const final=await finish(t);assert.equal(final.status,200);const result=await final.json();
-    assert.equal(result.count,2);assert.equal(secretOf(result.link),t);assert.ok(Math.abs((result.expires-Date.now())-6*3600000)<1500);
+    assert.equal(result.count,2);const shared=secretOf(result.link);assert.notEqual(shared,t);assert.notEqual(secretOf(result.receiptLink),shared);assert.ok(Math.abs((result.expires-Date.now())-6*3600000)<1500);
     assert.deepEqual(await (await finish(t)).json(),result);
     assert.equal((await send(t,'late.txt','x')).status,409);
-    assert.equal((await download(t,foreign.id)).status,404);
+    assert.equal((await download(shared,foreign.id)).status,404);assert.equal((await download(t,a.id)).status,404);assert.equal((await finish(shared)).status,404);
     assert.equal((await fetch(b+'/api/dashboard')).status,401);
-    const metadata=await (await info(t)).json();assert.deepEqual(new Set(metadata.files.map(f=>f.id)),new Set([a.id,file2.id]));
-    assert.equal(await (await download(t,a.id)).text(),'hello');
-    assert.equal(await (await download(t,file2.id)).text(),'world');
-    const zip=await download(t,'all');assert.equal(zip.status,200);assert.equal(zip.headers.get('content-type'),'application/zip');
+    const metadata=await (await info(shared)).json();assert.deepEqual(new Set(metadata.files.map(f=>f.id)),new Set([a.id,file2.id]));
+    assert.equal(await (await download(shared,a.id)).text(),'hello');
+    assert.equal(await (await download(shared,file2.id)).text(),'world');
+    const zip=await download(shared,'all');assert.equal(zip.status,200);assert.equal(zip.headers.get('content-type'),'application/zip');
     const zipBytes=Buffer.from(await zip.arrayBuffer());
     const end=zipBytes.length-22;assert.equal(zipBytes.readUInt32LE(end),0x06054b50);assert.equal(zipBytes.readUInt16LE(end+10),2);
     let at=zipBytes.readUInt32LE(end+16);const names=[],values=[];
@@ -138,8 +139,8 @@ test('anonymous multi-file transfers create one sealed, expiring link with isola
     const g=db.prepare("SELECT id,hash FROM grants WHERE kind='share' AND hash<>'' AND file_id IS NULL ORDER BY used_bytes DESC").get();
     assert.notEqual(g.hash,t);
     db.prepare('UPDATE grants SET expires=? WHERE id=?').run(Date.now()-100,g.id);db.close();
-    assert.equal((await info(t)).status,404);
-    assert.equal((await download(t,'all')).status,404);
+    assert.equal((await info(shared)).status,404);
+    assert.equal((await download(shared,'all')).status,404);
   }finally{await stop(local);}
 });
 
@@ -153,13 +154,13 @@ test('public transfer mode shares the existing public storage quota and admin re
     const responses=await Promise.all([send(a.token),send(c.token)]);
     assert.equal(responses.filter(r=>r.status===201).length,1);assert.equal(responses.filter(r=>r.status===507).length,1);
     const token=responses[0].status===201?a.token:c.token;
-    assert.equal((await fetch(b+'/api/inbox/transfer/finish',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+token}})).status,200);
+    const finalized=await fetch(b+'/api/inbox/transfer/finish',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+token}});assert.equal(finalized.status,200);const shared=secretOf((await finalized.json()).link);
     const login=await fetch(b+'/api/login',{method:'POST',headers,body:JSON.stringify({password})});
     const auth={Cookie:login.headers.get('set-cookie').split(';')[0],Origin:b,'X-CSRF-Token':(await login.json()).csrf};
     const dash=await fetch(b+'/api/dashboard',{headers:auth}).then(r=>r.json());
     assert.equal(dash.files.length,1);const id=dash.files[0].source.slice('inbox:'.length);
     assert.equal((await fetch(b+'/api/grant/'+id,{method:'DELETE',headers:auth})).status,200);
-    assert.equal((await fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+token}})).status,404);
+    assert.equal((await fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+shared}})).status,404);
     assert.equal((await fetch(b+'/api/inbox/transfer/finish',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+token}})).status,404);
   }finally{await stop(local);}
 });
@@ -252,4 +253,81 @@ test('password helper accepts special characters without putting a password into
     const secret=path.join(root,'data','.admin-password');assert.equal(readFileSync(secret,'utf8'),chosen);assert.equal(statSync(secret).mode&0o777,0o600);
     assert.ok(!result.stdout.includes(chosen));
   }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('protected file transfers isolate sender, recipient and receipt capabilities and track completed responses',async()=>{
+  const local=await start(true,4,true,{MAX_FILE_BYTES:'128',MAX_STORAGE_BYTES:'512'});
+  try{
+    const b=local.base,pw='synthetic-drop-password';
+    const get=(route,t,unlock)=>fetch(b+route,{headers:{Authorization:'Bearer '+t,...(unlock?{'X-Drop-Unlock':unlock}:{})}});
+    const post=(route,t,body)=>fetch(b+route,{method:'POST',headers:{Origin:b,...(t?{Authorization:'Bearer '+t}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    const send=(t,name,contents)=>fetch(b+'/api/inbox/transfer/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','X-File-Name':name},body:contents});
+    const download=(token,file,unlock)=>fetch(b+'/api/public/download',{method:'POST',headers:{Origin:b,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token,file,...(unlock?{unlock}:{})})});
+    assert.equal((await post('/api/inbox/transfer',null,{hours:6,password:'short'})).status,400);
+    const {token:t}=await (await post('/api/inbox/transfer',null,{hours:6,password:pw})).json();
+    const a=await (await send(t,'one.txt','one')).json(),f2=await (await send(t,'two.txt','two')).json();
+    const result=await (await post('/api/inbox/transfer/finish',t)).json(),share=secretOf(result.link),receipt=secretOf(result.receiptLink);
+    assert.equal(result.protected,true);assert.equal(new Set([t,share,receipt]).size,3);
+    assert.equal((await get('/api/public/share',share)).status,401);
+    assert.equal((await download(share,'all')).status,401);
+    assert.equal((await download(share,a.id)).status,401);
+    assert.equal((await post('/api/inbox/transfer/finish',share)).status,404);
+    assert.equal((await send(share,'x.txt','x')).status,404);
+    assert.equal((await get('/api/public/share',t)).status,404);
+    assert.equal((await get('/api/public/receipt',share)).status,404);
+    assert.equal((await get('/api/public/receipt',t)).status,404);
+    assert.equal((await get('/api/public/share',receipt)).status,404);
+    assert.equal((await post('/api/public/unlock',share,{password:'wrong'})).status,401);
+    const u=await (await post('/api/public/unlock',share,{password:pw})).json();assert.ok(u.unlock);
+    assert.equal((await get('/api/public/share',share,u.unlock)).status,200);
+    assert.equal((await get('/api/public/share',share,u.unlock+'x')).status,401);
+    assert.equal((await get('/api/public/receipt',receipt)).status,200);
+    assert.equal((await (await get('/api/public/receipt',receipt)).json()).downloads,0);
+    assert.equal(await (await download(share,a.id,u.unlock)).text(),'one');
+    const zip=await download(share,'all',u.unlock);assert.equal(zip.status,200);assert.equal(Buffer.from(await zip.arrayBuffer()).readUInt32LE(0),0x04034b50);
+    const info=await (await get('/api/public/receipt',receipt)).json();assert.equal(info.downloads,2);assert.ok(info.lastDownload>Date.now()-10000);
+    assert.equal((await download(share,'not-a-file',u.unlock)).status,404);
+    const other=await (await post('/api/inbox/transfer',null,{hours:1,password:pw})).json();await send(other.token,'other.txt','other');
+    const otherFinal=await (await post('/api/inbox/transfer/finish',other.token)).json();
+    assert.equal((await get('/api/public/share',secretOf(otherFinal.link),u.unlock)).status,401);
+    assert.equal((await (await get('/api/public/receipt',receipt)).json()).downloads,2);
+    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));
+    try{
+      const secrets=db.prepare('SELECT * FROM share_passwords').all();assert.equal(secrets.length,2);
+      assert.equal(secrets[0].digest.length,32);assert.notDeepEqual(secrets[0].salt,secrets[1].salt);
+      const raw=JSON.stringify(db.prepare('SELECT * FROM grants').all())+JSON.stringify(db.prepare('SELECT * FROM transfer_private').all())+JSON.stringify(db.prepare('SELECT * FROM receipts').all());
+      for(const value of [t,share,receipt,pw])assert.ok(!raw.includes(value));
+      assert.equal(db.prepare('SELECT id FROM grants WHERE hash=?').get(createHash('sha256').update(share).digest('hex')),undefined,'Older versions must not recognize protected link tokens');
+      const id=db.prepare('SELECT id FROM grants WHERE used_files=2').get().id;
+      db.prepare('UPDATE grants SET revoked=1 WHERE id=?').run(id);
+      assert.equal((await download(share,f2.id,u.unlock)).status,404);
+      assert.equal((await (await get('/api/public/receipt',receipt)).json()).revoked,true);
+    }finally{db.close();}
+  }finally{await stop(local);}
+});
+
+test('Text Drop respects byte and file quotas, UTF-8, protection, and distinct text view counts',async()=>{
+  const local=await start(true,4,true,{MAX_FILE_BYTES:'128',MAX_STORAGE_BYTES:'512'});
+  try{
+    const b=local.base,pw='text-drop-fixture';const post=(route,t,body)=>fetch(b+route,{method:'POST',headers:{Origin:b,...(t?{Authorization:'Bearer '+t}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    const get=(route,t,unlock)=>fetch(b+route,{headers:{Authorization:'Bearer '+t,...(unlock?{'X-Drop-Unlock':unlock}:{})}});
+    const send=(t,body)=>fetch(b+'/api/inbox/transfer/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','X-File-Name':'text.txt'},body});
+    const {token:t}=await (await post('/api/inbox/transfer',null,{hours:1,mode:'text',password:pw})).json();
+    assert.equal((await send(t,'x'.repeat(129))).status,413);
+    const value='<script>alert(1)</script>\nGrüße';
+    assert.equal((await send(t,value)).status,201);assert.equal((await send(t,'extra')).status,413);
+    const result=await (await post('/api/inbox/transfer/finish',t)).json();assert.equal(result.text,true);
+    const share=secretOf(result.link),receipt=secretOf(result.receiptLink);
+    assert.equal((await get('/api/public/text',share)).status,401);
+    const {unlock}=await (await post('/api/public/unlock',share,{password:pw})).json();
+    assert.equal((await (await get('/api/public/share',share,unlock)).json()).text,true);
+    const text=await get('/api/public/text',share,unlock);assert.match(text.headers.get('content-type'),/^application\/json/);assert.equal((await text.json()).text,value);
+    const counts=await (await get('/api/public/receipt',receipt)).json();assert.equal(counts.textViews,1);assert.equal(counts.downloads,0);assert.ok(counts.lastTextView);
+    const invalid=await (await post('/api/inbox/transfer',null,{hours:1,mode:'text'})).json();
+    assert.equal((await send(invalid.token,Buffer.from([0xff,0xff]))).status,201);assert.equal((await post('/api/inbox/transfer/finish',invalid.token)).status,400);
+    const regular=await (await post('/api/inbox/transfer',null,{hours:1})).json();assert.equal((await send(regular.token,'regular')).status,201);
+    const regularShare=secretOf((await (await post('/api/inbox/transfer/finish',regular.token)).json()).link);
+    assert.equal((await get('/api/public/text',regularShare)).status,404);
+    assert.equal((await get('/api/public/receipt',receipt)).status,200);
+  }finally{await stop(local);}
 });

@@ -36,13 +36,14 @@ async function checkLayout(page,state,controls){
         await document.fonts.ready;
         return {fits:document.documentElement.scrollWidth<=innerWidth,controls:selectors.map(selector=>{
           const el=document.querySelector(selector),rect=el?.getBoundingClientRect();
-          return {selector,visible:Boolean(rect?.width&&rect?.height),inside:Boolean(rect&&rect.left>=0&&rect.right<=innerWidth+1),height:rect?.height};
+          return {selector,visible:Boolean(rect?.width&&rect?.height),inside:Boolean(rect&&rect.left>=0&&rect.right<=innerWidth+1),height:rect?.height,select:el?.tagName==='SELECT',paddingRight:el?parseFloat(getComputedStyle(el).paddingRight):0,appearance:el?getComputedStyle(el).appearance:''};
         })};
       },controls);
       assert.ok(report.fits,`${state} overflows at ${width}px / ${scheme}`);
       for(const control of report.controls){
         assert.ok(control.visible&&control.inside,`${state} ${control.selector} is clipped at ${width}px / ${scheme}`);
         assert.ok(control.height>=44,`${state} ${control.selector} is too small at ${width}px / ${scheme}`);
+        if(control.select)assert.ok(control.paddingRight>=40&&control.appearance==='none','Select chevron needs its own inset');
       }
       if(process.env.SCREENSHOT_DIR&&(width===320||width===1280))await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`layout-${state}-${width}-${scheme}.png`),fullPage:true});
     }
@@ -107,5 +108,27 @@ try{
   collectPage.once('dialog',d=>d.accept());await collectPage.locator('#close-collection').click();await collectPage.getByText('Uploads closed',{exact:true}).waitFor();
   await guestPage.reload();await guestPage.getByText('Link is invalid, expired or revoked.',{exact:true}).waitFor();
   assert.equal(await collectPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  const textPage=await desktop.newPage();textPage.on('pageerror',e=>errors.push(e.message));
+  await textPage.goto(base);await textPage.locator('#mode-text').click();
+  const sample='<b>Text Drop</b>\nGrüße',dropPassword='browser-drop-password';
+  await textPage.locator('#text-input').fill(sample);await textPage.locator('#protect-transfer').check();await textPage.locator('#transfer-password').fill(dropPassword);
+  await checkLayout(textPage,'text-compose',['#text-input','#transfer-hours','#transfer-password','#start-transfer']);
+  await textPage.locator('#start-transfer').click();await textPage.locator('#receipt-section').waitFor({state:'visible'});
+  const textLink=await textPage.locator('#transfer-url').inputValue(),receiptLink=await textPage.locator('#receipt-url').inputValue();
+  assert.match(receiptLink,/\/receipt#/);assert.notEqual(new URL(textLink).hash,new URL(receiptLink).hash);
+  await checkLayout(textPage,'text-result',['#copy-transfer','#copy-receipt','#open-receipt','#new-transfer']);
+  const receiptPage=await desktop.newPage();receiptPage.on('pageerror',e=>errors.push(e.message));
+  await receiptPage.goto(receiptLink);await receiptPage.locator('#receipt-content').waitFor({state:'visible'});assert.equal(await receiptPage.locator('#receipt-downloads').textContent(),'0');assert.equal(await receiptPage.locator('#receipt-text-views').textContent(),'0');
+  await guestPage.goto(textLink);await guestPage.locator('#unlock-form').waitFor({state:'visible'});
+  assert.equal(await guestPage.locator('#text-result').isVisible(),false);assert.equal(await guestPage.locator('#download-form').isVisible(),false);
+  await checkLayout(guestPage,'protected-unlock',['#unlock-password','#unlock-submit']);
+  await guestPage.locator('#unlock-password').fill('wrong-password');await guestPage.locator('#unlock-submit').click();await guestPage.waitForFunction(()=>/password/i.test(document.querySelector('#unlock-error').textContent));
+  await guestPage.locator('#unlock-password').fill(dropPassword);await guestPage.locator('#unlock-submit').click();await guestPage.locator('#received-text').waitFor({state:'visible'});
+  assert.equal(await guestPage.locator('#received-text').inputValue(),sample);assert.equal(await guestPage.locator('#received-text').getAttribute('readonly'),'');
+  await checkLayout(guestPage,'received-text',['#received-text','#copy-text','#download-button']);
+  const [textDownload]=await Promise.all([guestPage.waitForEvent('download'),guestPage.locator('#download-button').click()]);assert.equal(readFileSync(await textDownload.path(),'utf8'),sample);
+  await receiptPage.locator('#refresh-receipt').click();await receiptPage.waitForFunction(()=>document.querySelector('#receipt-downloads').textContent==='1');assert.equal(await receiptPage.locator('#receipt-text-views').textContent(),'1');
+  await checkLayout(receiptPage,'receipt',['#refresh-receipt']);
+  await guestPage.reload();await guestPage.locator('#unlock-form').waitFor({state:'visible'});
   assert.deepEqual(errors,[]);console.log('Browser smoke test passed: desktop login/upload/share, mobile anonymous download/request upload, dashboard update, no horizontal overflow or page errors.');
 }finally{await browser?.close();child.kill();await new Promise(r=>child.once('exit',r));rmSync(data,{recursive:true,force:true});}
