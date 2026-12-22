@@ -83,7 +83,7 @@ function security(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
 }
 function json(res,status,body) { res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'}); res.end(JSON.stringify(body)); }
@@ -181,7 +181,9 @@ function download(res,f) {
   res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':f.bytes,'Content-Disposition':`attachment; filename="${safe}"; filename*=UTF-8''${utf}`});
   const stream=createReadStream(blobPath(f.id));stream.on('error',()=>res.destroy());res.on('close',()=>stream.destroy());stream.pipe(res);
 }
-const staticFiles=new Map([['/static/app.js',['app.js','text/javascript; charset=utf-8']],['/static/style.css',['style.css','text/css; charset=utf-8']],['/static/icon.svg',['icon.svg','image/svg+xml']]]);
+const staticFiles=new Map([['/static/app.js',['app.js','text/javascript; charset=utf-8']],['/static/style.css',['style.css','text/css; charset=utf-8']],['/static/icon.svg',['icon.svg','image/svg+xml']],
+  ...['inter-brand-regular.woff2','inter-brand-bold.woff2','martian-mono-875.woff2'].map(name=>[`/static/fonts/${name}`,[`fonts/${name}`,'font/woff2']]),
+  ...['OFL-inter.txt','OFL-martian-mono.txt'].map(name=>[`/static/fonts/${name}`,[`fonts/${name}`,'text/plain; charset=utf-8']])]);
 function staticResponse(res,name,type) { res.writeHead(200,{'Content-Type':type});createReadStream(path.join(root,'public',name)).on('error',()=>res.destroy()).pipe(res); }
 const server=http.createServer(async(req,res)=>{
   security(res);

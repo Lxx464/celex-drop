@@ -71,3 +71,20 @@ test('opt-in anonymous inbox is upload-only, bounded and separate from link perm
     assert.equal((await fetch(base+'/api/file/'+f.id,{headers:{Cookie:cookie}})).status,200);
   }finally{await stop(local);}
 });
+
+
+test('Celex brand fonts and original signet are served locally with font CSP',async()=>{
+  const local=await start(false);
+  try {
+    const home=await fetch(local.base);
+    assert.match(home.headers.get('content-security-policy'),/font-src 'self'/);
+    for(const name of ['inter-brand-regular.woff2','inter-brand-bold.woff2','martian-mono-875.woff2']){
+      const r=await fetch(local.base+'/static/fonts/'+name);
+      assert.equal(r.status,200);assert.equal(r.headers.get('content-type'),'font/woff2');
+      assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0,4).toString(),'wOF2');
+    }
+    const signet=await fetch(local.base+'/static/icon.svg').then(r=>r.text());
+    assert.equal((signet.match(/<circle /g)||[]).length,9);assert.match(signet,/#E1FF24/);
+    for(const name of ['OFL-inter.txt','OFL-martian-mono.txt']) assert.match(await fetch(local.base+'/static/fonts/'+name).then(r=>r.text()),/SIL OPEN FONT LICENSE/);
+  }finally{await stop(local);}
+});
