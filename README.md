@@ -46,6 +46,10 @@ ssh -N -L 8787:127.0.0.1:8787 user@nas.example.local
 
 The default host port is loopback-only. Do not expose it directly to the internet.
 
+## Deploy updates from GitHub
+
+For an existing, clean checkout of `main`, run `sh scripts/deploy.sh`. It fetches and fast-forwards to `origin/main`, refuses changed tracked files or a target that tracks `.env`/`data`, then rebuilds and waits for the Compose health check. If native Git is unavailable, the script can use an ephemeral `alpine/git` container (it mounts the project directory; only use a trusted image). No webhook, automatic updates, or extra persistent service is needed. Runtime configuration and file storage remain local; the script never pushes or adds files. Review changes and keep a backup before updating.
+
 ## Public links
 
 After verifying proxy routing and TLS, configure `APP_ORIGIN` as your private admin origin and `PUBLIC_ORIGIN` as your public HTTPS origin, then enable `PUBLIC_LINKS_ENABLED=1`. Keep the admin surface private or independently protected; a public reverse proxy should forward only `/share`, `/receive`, `/static/` and `/api/public/` for the public share origin. See the [security and deployment guide](README.de.md#3-sp%C3%A4ter-kontrollierter-%C3%B6ffentlicher-betrieb-nicht-bestandteil-der-pilotinstallation) for the required precautions. Do not enable public upload links until you have tested your access controls, upload limits, proxy timeouts and deployment behavior.
