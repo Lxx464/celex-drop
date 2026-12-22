@@ -1,0 +1,28 @@
+// Optional: requires Playwright and a Chromium executable on the development machine.
+import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import net from 'node:net';
+const require=createRequire(import.meta.url),{chromium}=require('playwright');
+const port=await new Promise((resolve,reject)=>{const s=net.createServer();s.on('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});
+const base=`http://127.0.0.1:${port}`,data=mkdtempSync(path.join(tmpdir(),'celex-browser-')),password='browser-test-password-2026';
+const child=spawn(process.execPath,['--max-old-space-size=32','--max-semi-space-size=1','server.mjs'],{env:{...process.env,PORT:String(port),HOST:'127.0.0.1',APP_ORIGIN:base,PUBLIC_ORIGIN:base,PUBLIC_LINKS_ENABLED:'1',ADMIN_PASSWORD:password,DATA_DIR:data},stdio:'ignore'});
+let browser;
+try{
+  for(let i=0;i<80;i++){try{if((await fetch(base+'/health')).ok)break;}catch{}await new Promise(r=>setTimeout(r,25));}
+  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+  const desktop=await browser.newContext({viewport:{width:1440,height:900},colorScheme:'dark',acceptDownloads:true});const page=await desktop.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(base);await page.locator('#password').fill(password);await page.locator('#login-form button[type=submit]').click();await page.locator('#dashboard').waitFor({state:'visible'});
+  await page.locator('#files-input').setInputFiles({name:'Smoke Test.txt',mimeType:'text/plain',buffer:Buffer.from('Celex Drop test')});await page.locator('#file-list').getByText('Smoke Test.txt',{exact:true}).waitFor();
+  await page.locator('#file-list').getByRole('button',{name:'Teilen'}).click();await page.locator('#grant-form button[type=submit]').click();await page.locator('#link-result').waitFor({state:'visible'});const share=await page.locator('#result-url').inputValue();await page.locator('#finish-link').click();
+  const guest=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,colorScheme:'light',acceptDownloads:true});const guestPage=await guest.newPage();guestPage.on('pageerror',e=>errors.push(e.message));await guestPage.goto(share);await guestPage.getByRole('heading',{name:'Smoke Test.txt'}).waitFor();const [download]=await Promise.all([guestPage.waitForEvent('download'),guestPage.getByRole('button',{name:'Datei herunterladen'}).click()]);assert.equal(readFileSync(await download.path(),'utf8'),'Celex Drop test');
+  await page.locator('#new-request').click();await page.locator('#request-label').fill('Dateien empfangen');await page.locator('#grant-form button[type=submit]').click();await page.locator('#link-result').waitFor({state:'visible'});const request=await page.locator('#result-url').inputValue();await page.locator('#finish-link').click();
+  await guestPage.goto(request);await guestPage.getByRole('heading',{name:'Dateien empfangen'}).waitFor();await guestPage.locator('#public-files').setInputFiles({name:'Mobile Test.txt',mimeType:'text/plain',buffer:Buffer.from('mobile upload')});await guestPage.getByText('✓ Mobile Test.txt – hochgeladen').waitFor();
+  await page.locator('#refresh').click();await page.locator('#file-list').getByText('Mobile Test.txt',{exact:true}).waitFor();
+  if(process.env.SCREENSHOT_DIR){await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-desktop.png'),fullPage:true});await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-public-mobile.png'),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-dashboard-mobile.png'),fullPage:true});}
+  assert.equal(await guestPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  assert.deepEqual(errors,[]);console.log('Browser smoke test passed: desktop login/upload/share, mobile anonymous download/request upload, dashboard update, no horizontal overflow or page errors.');
+}finally{await browser?.close();child.kill();await new Promise(r=>child.once('exit',r));rmSync(data,{recursive:true,force:true});}

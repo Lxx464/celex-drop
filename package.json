@@ -1,0 +1,15 @@
+{
+  "name": "celex-drop",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "scripts": {
+    "start": "node --max-old-space-size=32 --max-semi-space-size=1 server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "description": "Lightweight self-hosted file transfer and expiring upload requests",
+  "license": "MIT"
+}
