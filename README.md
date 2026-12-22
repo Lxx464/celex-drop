@@ -2,13 +2,13 @@
 
 A small, self-hosted file transfer service for computers, phones and NAS devices. Upload files, download them from your other devices, create expiring download links, or receive files through limited upload requests.
 
-**Early pilot — v0.1.1.** There are no third-party runtime npm dependencies. Public links are explicitly disabled by default. The dashboard currently uses German interface text and automatically follows the browser's light/dark appearance preference.
+**Early pilot — v0.2.0.** There are no third-party runtime npm dependencies. Public links and the anonymous inbox are explicitly disabled by default. The dashboard currently uses German interface text and automatically follows the browser's light/dark appearance preference.
 
 [German setup and security guide](README.de.md)
 
 ## Features
 
-- Private, password-protected single-admin dashboard
+- Optional anonymous upload-only inbox with a private, password-protected admin dashboard at `/admin`
 - Streaming uploads, progress feedback and downloads
 - Expiring, revocable download links and external upload requests
 - Per-request file-count/byte quotas, per-file and total storage limits
@@ -50,9 +50,15 @@ The default host port is loopback-only. Do not expose it directly to the interne
 
 For an existing, clean checkout of `main`, run `sh scripts/deploy.sh`. It fetches and fast-forwards to `origin/main`, refuses changed tracked files or a target that tracks `.env`/`data`, then rebuilds and waits for the Compose health check. If native Git is unavailable, the script can use an ephemeral `alpine/git` container (it mounts the project directory; only use a trusted image). No webhook, automatic updates, or extra persistent service is needed. Runtime configuration and file storage remain local; the script never pushes or adds files. Review changes and keep a backup before updating.
 
+## Anonymous inbox (optional)
+
+Set `PUBLIC_INBOX_ENABLED=1` in `.env` to make `/` on `PUBLIC_ORIGIN` (or `APP_ORIGIN` if unset) an upload-only page without a password. `/admin` on `APP_ORIGIN` remains password-protected, as do listing, downloading, deleting and link management. The inbox accepts at most 50 stored files, with a separate capacity of 256 MiB or 25% of total storage (whichever is smaller, configurable via `MAX_INBOX_BYTES`), the existing per-file and global limits, a 30-attempt/minute global inbox rate limit, and 24-hour retention. There is no malware scanning or sender verification. Treat incoming files as untrusted. Do not expose this endpoint unless you accept unsolicited uploads; the quotas limit storage use but cannot prevent all abuse or denial of service. Disable with `PUBLIC_INBOX_ENABLED=0` and recreate the container.
+
+For a separate public host, allow `/`, `/api/inbox`, `/api/inbox/upload` and `/static/` on the public proxy only if the inbox is enabled; retain the private admin host, and separately allow token-based routes if needed. On a shared HTTPS host, the application enforces password authentication for admin APIs; consider additional proxy access controls. Verify origin, health, unauthenticated API rejection, file limits and proxy upload routing before use.
+
 ## Public links
 
-After verifying proxy routing and TLS, configure `APP_ORIGIN` as your private admin origin and `PUBLIC_ORIGIN` as your public HTTPS origin, then enable `PUBLIC_LINKS_ENABLED=1`. Keep the admin surface private or independently protected; a public reverse proxy should forward only `/share`, `/receive`, `/static/` and `/api/public/` for the public share origin. See the [security and deployment guide](README.de.md#3-sp%C3%A4ter-kontrollierter-%C3%B6ffentlicher-betrieb-nicht-bestandteil-der-pilotinstallation) for the required precautions. Do not enable public upload links until you have tested your access controls, upload limits, proxy timeouts and deployment behavior.
+After verifying proxy routing and TLS, configure `APP_ORIGIN` as your private admin origin and `PUBLIC_ORIGIN` as your public HTTPS origin, then enable `PUBLIC_LINKS_ENABLED=1`. Keep the admin surface private or independently protected; a public reverse proxy on a separate host should forward only `/share`, `/receive`, `/static/` and `/api/public/` for the public share origin, plus the inbox routes above if explicitly enabled. See the [security and deployment guide](README.de.md#3-sp%C3%A4ter-kontrollierter-%C3%B6ffentlicher-betrieb-nicht-bestandteil-der-pilotinstallation) for the required precautions. Do not enable public upload links until you have tested your access controls, upload limits, proxy timeouts and deployment behavior.
 
 Links are bearer capabilities: anyone possessing a valid link can exercise the associated permission until expiry or revocation. Tokens are stored hashed and carried in a URL fragment, not a query string. Revocation does not cancel a download already in flight or remove previously downloaded copies. Received files are untrusted; **there is no integrated malware scanner**. Scan before opening, and do not execute or unpack unknown files automatically. This pilot does not provide end-to-end encryption, at-rest encryption, multiple admin accounts, resumable uploads or a security audit. It is not a backup solution.
 

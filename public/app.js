@@ -21,7 +21,7 @@ function mountDrop(zone,input,onFiles){let depth=0;zone.addEventListener('dragen
 function uploadQueue({list,input,zone,endpoint,headers,canUpload,after}){
   let busy=false;
   async function run(files){if(!files.length)return;if(busy){notice('Bitte warte, bis die laufenden Uploads beendet sind.');return;}busy=true;input.disabled=true;list.replaceChildren();let succeeded=0;
-    try{for(const file of files){const row=mk('div','upload-line');const status=mk('div','',file.name);const progress=mk('progress');progress.max=100;progress.value=0;row.append(status,progress);list.append(row);
+    try{for(const file of files){const row=mk('div','upload-line');const status=mk('div','',file.name);const progress=mk('progress');progress.max=100;progress.value=0;progress.setAttribute('aria-label',`Upload: ${file.name}`);row.append(status,progress);list.append(row);
       try{const invalid=canUpload?.(file);if(invalid)throw new Error(invalid);await uploader(file,endpoint,headers(),n=>progress.value=n);progress.value=100;status.textContent=`✓ ${file.name} – hochgeladen`;succeeded++;}
       catch(e){status.textContent=`${file.name} – ${e.message}`;status.classList.add('error-text');progress.remove();}
       await after?.();
@@ -32,7 +32,14 @@ function uploadQueue({list,input,zone,endpoint,headers,canUpload,after}){
 }
 function row(icon,heading,meta,buttons=[]){const r=mk('div','list-row'),info=mk('div','row-info'),actions=mk('div','actions');info.append(mk('strong','',heading),mk('div','row-meta',meta));r.append(mk('div','file-icon',icon),info);if(buttons.length){actions.append(...buttons);r.append(actions);}return r;}
 const publicRoute=location.pathname==='/share'||location.pathname==='/receive';
-if(publicRoute){
+if($('inbox-view')){
+  try {
+    const settings=await api('/api/inbox');
+    $('inbox-limit').textContent=`Max. ${size(settings.maxFile)} pro Datei · Speicherung: ${settings.retentionHours} Stunden`;
+    $('inbox-files').disabled=false;show($('manage-link'),settings.adminAtSameOrigin);
+    uploadQueue({list:$('inbox-list'),input:$('inbox-files'),zone:$('inbox-drop'),endpoint:'/api/inbox/upload',headers:()=>({}),canUpload:file=>file.size>settings.maxFile?'Datei zu groß.':null});
+  } catch(e) { $('inbox-limit').textContent=e.message;notice(e.message,true); }
+}else if(publicRoute){
   const secret=location.hash.slice(1),kind=location.pathname==='/share'?'share':'request';
   const h={Authorization:`Bearer ${secret}`};let state;
   async function refreshPublic(){state=await api(`/api/public/${kind}`,{headers:h});return state;}
@@ -54,12 +61,12 @@ if(publicRoute){
   async function perform(fn){try{await fn();}catch(e){if(e.status===401)loggedOut();notice(e.message,true);}}
   function render(){
     $('storage-number').textContent=size(state.used);$('storage-detail').textContent=`von ${size(state.limit)} verwendet`;$('storage-bar').value=Math.min(100,state.used/state.limit*100);$('max-file').textContent=`Max. ${size(state.maxFile)} pro Datei`;
-    $('link-status').textContent=state.publicEnabled?'Externe Links aktiviert':'Externe Links deaktiviert';$('link-status').classList.toggle('on',state.publicEnabled);$('new-request').disabled=!state.publicEnabled;
+    $('link-status').textContent=state.publicEnabled?'Externe Links aktiviert':'Externe Links deaktiviert';$('link-status').classList.toggle('on',state.publicEnabled);$('new-request').disabled=!state.publicEnabled;show($('inbox-status'),state.inboxEnabled);$('inbox-status').textContent='Öffentlicher Eingang aktiv · 24 h';
     const files=$('file-list');files.replaceChildren();
     if(!state.files.length)files.append(mk('p','empty','Noch keine Dateien hochgeladen.'));
-    for(const f of state.files){const d=mk('a','button','Download');d.href=`/api/file/${f.id}`;const s=action('Teilen',()=>openGrant('share',f));s.disabled=!state.publicEnabled;const del=action('Löschen',()=>perform(async()=>{if(!confirm(`„${f.name}“ wirklich löschen? Alle zugehörigen Freigaben werden ungültig.`))return;await write(`/api/file/${f.id}`,'DELETE');await refresh();notice('Datei gelöscht.');}),'subtle danger');files.append(row('↧',f.name,`${size(f.bytes)} · ${f.source?'Empfangen':'Hochgeladen'} · bis ${date(f.expires)}`,[d,s,del]));}
+    for(const f of state.files){const d=mk('a','button','Download');d.href=`/api/file/${f.id}`;const s=action('Teilen',()=>openGrant('share',f));s.disabled=!state.publicEnabled;const del=action('Löschen',()=>perform(async()=>{if(!confirm(`„${f.name}“ wirklich löschen? Alle zugehörigen Freigaben werden ungültig.`))return;await write(`/api/file/${f.id}`,'DELETE');await refresh();notice('Datei gelöscht.');}),'subtle danger');files.append(row('↧',f.name,`${size(f.bytes)} · ${f.source==='inbox'?'Öffentlicher Eingang':f.source?'Empfangen':'Hochgeladen'} · bis ${date(f.expires)}`,[d,s,del]));}
     const grants=$('grant-list');grants.replaceChildren();
-    if(!state.grants.length)grants.append(mk('p','empty','Keine aktiven oder widerrufenen Links.'));
+    if(!state.grants.length)grants.append(mk('p','empty','Noch keine Links.'));
     for(const g of state.grants){let meta=`${g.kind==='share'?'Download':'Upload-Anfrage'} · ${g.revoked?'Widerrufen':`bis ${date(g.expires)}`}`;if(g.kind==='request')meta+=` · ${g.used_files}/${g.max_files} Dateien · ${size(g.used_bytes)}/${size(g.max_bytes)}`;const buttons=[];if(!g.revoked)buttons.push(action('Widerrufen',()=>perform(async()=>{if(!confirm('Diesen Link widerrufen?'))return;await write(`/api/grant/${g.id}`,'DELETE');await refresh();notice('Link widerrufen.');}),'subtle danger'));grants.append(row(g.kind==='share'?'↗':'↑',g.label,meta,buttons));}
   }
   async function refresh(){state=await api('/api/dashboard');render();}

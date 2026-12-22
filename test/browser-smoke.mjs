@@ -1,4 +1,4 @@
-// Optional: requires Playwright and a Chromium executable on the development machine.
+// Optional: requires Playwright and its installed Chromium (or set CHROMIUM_PATH).
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
@@ -9,16 +9,21 @@ import net from 'node:net';
 const require=createRequire(import.meta.url),{chromium}=require('playwright');
 const port=await new Promise((resolve,reject)=>{const s=net.createServer();s.on('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});
 const base=`http://127.0.0.1:${port}`,data=mkdtempSync(path.join(tmpdir(),'celex-browser-')),password='browser-test-password-2026';
-const child=spawn(process.execPath,['--max-old-space-size=32','--max-semi-space-size=1','server.mjs'],{env:{...process.env,PORT:String(port),HOST:'127.0.0.1',APP_ORIGIN:base,PUBLIC_ORIGIN:base,PUBLIC_LINKS_ENABLED:'1',ADMIN_PASSWORD:password,DATA_DIR:data},stdio:'ignore'});
+const child=spawn(process.execPath,['--max-old-space-size=32','--max-semi-space-size=1','server.mjs'],{env:{...process.env,PORT:String(port),HOST:'127.0.0.1',APP_ORIGIN:base,PUBLIC_ORIGIN:base,PUBLIC_LINKS_ENABLED:'1',PUBLIC_INBOX_ENABLED:'1',ADMIN_PASSWORD:password,DATA_DIR:data},stdio:'ignore'});
 let browser;
 try{
   for(let i=0;i<80;i++){try{if((await fetch(base+'/health')).ok)break;}catch{}await new Promise(r=>setTimeout(r,25));}
-  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox']});
   const desktop=await browser.newContext({viewport:{width:1440,height:900},colorScheme:'dark',acceptDownloads:true});const page=await desktop.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(base);await page.locator('#password').fill(password);await page.locator('#login-form button[type=submit]').click();await page.locator('#dashboard').waitFor({state:'visible'});
+  await page.goto(base);await page.locator('#inbox-files').waitFor({state:'attached'});await page.getByText('Max.',{exact:false}).first().waitFor();
+  if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-inbox-desktop.png'),fullPage:true});
+  await page.locator('#inbox-files').setInputFiles({name:'Inbox Test.txt',mimeType:'text/plain',buffer:Buffer.from('anonymous upload')});await page.getByText('✓ Inbox Test.txt – hochgeladen').waitFor();
+  await page.getByRole('link',{name:'Verwalten'}).click();await page.locator('#password').waitFor({state:'visible'});
+  if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-admin-login.png'),fullPage:true});
+  await page.locator('#password').fill(password);await page.locator('#login-form button[type=submit]').click();await page.locator('#dashboard').waitFor({state:'visible'});await page.locator('#file-list').getByText('Inbox Test.txt',{exact:true}).waitFor();
   await page.locator('#files-input').setInputFiles({name:'Smoke Test.txt',mimeType:'text/plain',buffer:Buffer.from('Celex Drop test')});await page.locator('#file-list').getByText('Smoke Test.txt',{exact:true}).waitFor();
-  await page.locator('#file-list').getByRole('button',{name:'Teilen'}).click();await page.locator('#grant-form button[type=submit]').click();await page.locator('#link-result').waitFor({state:'visible'});const share=await page.locator('#result-url').inputValue();await page.locator('#finish-link').click();
-  const guest=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,colorScheme:'light',acceptDownloads:true});const guestPage=await guest.newPage();guestPage.on('pageerror',e=>errors.push(e.message));await guestPage.goto(share);await guestPage.getByRole('heading',{name:'Smoke Test.txt'}).waitFor();const [download]=await Promise.all([guestPage.waitForEvent('download'),guestPage.getByRole('button',{name:'Datei herunterladen'}).click()]);assert.equal(readFileSync(await download.path(),'utf8'),'Celex Drop test');
+  await page.locator('#file-list .list-row').filter({hasText:'Smoke Test.txt'}).getByRole('button',{name:'Teilen'}).click();await page.locator('#grant-form button[type=submit]').click();await page.locator('#link-result').waitFor({state:'visible'});const share=await page.locator('#result-url').inputValue();await page.locator('#finish-link').click();
+  const guest=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,colorScheme:'light',acceptDownloads:true});const guestPage=await guest.newPage();guestPage.on('pageerror',e=>errors.push(e.message));guestPage.on('response',r=>{if(r.url()===base+'/api/public/download'&&r.status()>=400)console.error('Public download failed:',r.status());});await guestPage.goto(base);await guestPage.getByRole('heading',{name:'Dateien senden'}).waitFor();await guestPage.getByText('Max.',{exact:false}).first().waitFor();if(process.env.SCREENSHOT_DIR)await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-inbox-mobile.png'),fullPage:true});await guestPage.goto(share);await guestPage.getByRole('heading',{name:'Smoke Test.txt'}).waitFor();const [download]=await Promise.all([guestPage.waitForEvent('download'),guestPage.getByRole('button',{name:'Datei herunterladen'}).click()]);assert.equal(readFileSync(await download.path(),'utf8'),'Celex Drop test');
   await page.locator('#new-request').click();await page.locator('#request-label').fill('Dateien empfangen');await page.locator('#grant-form button[type=submit]').click();await page.locator('#link-result').waitFor({state:'visible'});const request=await page.locator('#result-url').inputValue();await page.locator('#finish-link').click();
   await guestPage.goto(request);await guestPage.getByRole('heading',{name:'Dateien empfangen'}).waitFor();await guestPage.locator('#public-files').setInputFiles({name:'Mobile Test.txt',mimeType:'text/plain',buffer:Buffer.from('mobile upload')});await guestPage.getByText('✓ Mobile Test.txt – hochgeladen').waitFor();
   await page.locator('#refresh').click();await page.locator('#file-list').getByText('Mobile Test.txt',{exact:true}).waitFor();
