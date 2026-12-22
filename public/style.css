@@ -124,3 +124,37 @@ dialog::backdrop { background: #000b; }
   .button, button, nav .subtle, .actions .button, .actions button { min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) { .button, button, nav .subtle { transition: none; } }
+
+/* Celex shared tokens 1.0.0 */
+:root {
+ --cx-navy:#141938; --cx-cream:#f1ebdd;
+ --cx-bg:#0a0a09; --cx-panel:#0f0f0e; --cx-hover:#1c1c1a; --cx-line:#363533;
+ --cx-text:#f9f5ef; --cx-muted:#a9a49c; --cx-action:var(--cx-cream); --cx-on-action:#0c0c0b;
+ --cx-focus:#7fb6e6; --cx-success:#85eda5; --cx-error:#f87171; --cx-warning:#ffcb57;
+ --cx-display:'Instrument Serif',Georgia,serif; --cx-sans:'Instrument Sans',system-ui,sans-serif;
+ --cx-mono:'Martian Mono',monospace;
+ --cx-unit:4px; --cx-radius:4px; --cx-motion:160ms cubic-bezier(.2,0,.2,1);
+ }
+@media(prefers-color-scheme:light){:root{
+ color-scheme:light;--cx-bg:#f8f6f0; --cx-panel:#fffefb; --cx-hover:#eeeae1; --cx-line:#d4cfc5;
+ --cx-text:var(--cx-navy); --cx-muted:#595b65;--cx-action:var(--cx-navy);--cx-on-action:var(--cx-cream);
+ --cx-focus:#165888;--cx-success:#18603f;--cx-error:#ab3028;--cx-warning:#815300;
+}}
+/* Celex 1.0.0 · after the app stylesheet */
+:root {
+ --brand-ink:var(--cx-bg);--brand-paper:var(--cx-text);--brand-lime:var(--cx-action);
+ --surface:var(--cx-panel);--hover:var(--cx-hover);--muted:var(--cx-muted);--focus:var(--cx-focus);
+ --danger:var(--cx-error);--font-sans:var(--cx-sans);--font-mono:var(--cx-mono);
+ --r-md:var(--cx-radius);--r-lg:var(--cx-lg)
+}
+.brand{font-size:19px;font-weight:600;gap:8px}
+h1{font:400 clamp(36px,4vw,48px)/1.08 var(--cx-display)}
+:root {
+ --bg:var(--cx-bg);--text:var(--cx-text);--accent:var(--cx-action);--accent-ink:var(--cx-on-action);
+ --accent-hover:var(--cx-text);--active-text:var(--cx-text);--line-hard:var(--cx-line);
+ --font-sans:'Instrument Sans',Inter,system-ui,sans-serif
+}
+.primary,.primary:hover{border-color:var(--accent)}
+progress::-webkit-progress-value{background:var(--cx-focus)}
+progress::-moz-progress-bar{background:var(--cx-focus)}
+
