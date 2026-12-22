@@ -1,4 +1,4 @@
-# Celex Drop — v0.3.0 (Lightweight)
+# Celex Drop — v0.3.1 (Lightweight)
 
 Kompakte, lokal betriebene Dateitransfer-App für ein Docker-fähiges NAS oder einen Linux-Server. Keine Cloud-API, keine externe Datenbank und keine npm-Laufzeitabhängigkeiten. Das finale Multistage-Image enthält nur die Node-Runtime (kein npm, Yarn oder Build-Tooling), die App und minimale Alpine-Laufzeitbibliotheken. Der Container hat ein standardmäßiges RAM-Limit von 128 MiB (`DROP_MEMORY_LIMIT`) und startet Node mit 32 MiB begrenztem V8-Old-Space und 1 MiB Semi-Space. Ein leichtgewichtiger BusyBox-Healthcheck ersetzt einen zusätzlichen Node-Prozess. Bei höherer Parallelität oder Speicherproblemen kann das RAM-Limit auf z. B. 192 MiB erhöht werden; nicht als Produktionsbenchmark für das NAS verstehen. Die Anwendung läuft in einem Docker-Container mit Node.js 24 und SQLite; Dateien liegen unter zufälligen IDs im eigenen Datenverzeichnis.
 
@@ -65,7 +65,7 @@ Die Datei-Endpunkte verwenden ein Einmal-anzeigbares, hochentropisches Bearer-Ge
 
 Mit `PUBLIC_LINKS_ENABLED=1` und `PUBLIC_INBOX_ENABLED=1` wird die Startseite zum öffentlichen Transferdienst. Besucher wählen bis zu 20 Dateien und erhalten nach dem Abschluss einen gemeinsamen Download-Link (1, 6 oder 24 Stunden). Die Dateien können einzeln oder als gestreamtes ZIP heruntergeladen werden. Unfertige Transfers laufen nach einer Stunde ab. Wird nur der Eingang aktiviert, bleibt er ein Upload-only-Postfach.
 
-Das Admin-Dashboard unter `/admin` bleibt geschützt. Der öffentliche Upload-Speicher ist insgesamt auf 50 Dateien und standardmäßig auf den kleineren Wert aus 256 MiB und 25 % des globalen Speicherlimits begrenzt (`MAX_INBOX_BYTES` konfigurierbar). Ein Transfer ist zusätzlich auf 2 GiB begrenzt. Es gelten 30 Upload-Versuche pro Minute und maximal zehn offene Transfers. Die bestehenden Größen-, Speicher- und Parallelitätslimits greifen auch hier. Ohne Malware-Scanner oder Absenderprüfung bleibt öffentlicher Betrieb ein Missbrauchsrisiko.
+Das Admin-Dashboard unter `/admin` bleibt geschützt und ist nur durch direkten Aufruf erreichbar; die öffentliche Oberfläche enthält keinen Verwaltungslink. Der öffentliche Upload-Speicher ist insgesamt auf 50 Dateien und standardmäßig auf den kleineren Wert aus 256 MiB und 25 % des globalen Speicherlimits begrenzt (`MAX_INBOX_BYTES` konfigurierbar). Ein Transfer ist zusätzlich auf 2 GiB begrenzt. Es gelten 30 Upload-Versuche pro Minute und maximal zehn offene Transfers. Die bestehenden Größen-, Speicher- und Parallelitätslimits greifen auch hier. Ohne Malware-Scanner oder Absenderprüfung bleibt öffentlicher Betrieb ein Missbrauchsrisiko.
 
 Bei getrennten Hosts zusätzlich zu den Link-Routen ausschließlich `/`, `/api/inbox` einschließlich Unterrouten und `/static/` am öffentlichen Host erlauben. Die übrigen Sicherheitsanforderungen stehen im folgenden Abschnitt. Zum Abschalten öffentlicher Transfers `PUBLIC_INBOX_ENABLED=0` setzen und Container neu erstellen.
 
