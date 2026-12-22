@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Remove the administration link from the public transfer page. The password-protected dashboard remains available directly at `/admin`.
+
 ## 0.3.0
 
 - Public file sharing: add multiple files, select an expiry and create a single download link without signing in.

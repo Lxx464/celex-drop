@@ -45,7 +45,7 @@ test('opt-in anonymous inbox is upload-only, bounded and separate from link perm
   const local=await start(false,4,true);
   try {
     const {base}=local;
-    assert.match(await fetch(base).then(r=>r.text()),/inbox-view/);
+    const home=await fetch(base).then(r=>r.text());assert.match(home,/inbox-view/);assert.doesNotMatch(home,/href="\/admin"/);
     assert.match(await fetch(base+'/admin').then(r=>r.text()),/login-form/);
     assert.deepEqual(await fetch(base+'/api/inbox').then(r=>r.json()),{maxFile:25,retentionHours:24,adminAtSameOrigin:true});
     const send=(n,origin=base)=>fetch(base+'/api/inbox/upload',{method:'POST',headers:{Origin:origin,'Content-Type':'application/octet-stream','X-File-Name':'inbox.txt','X-Retention-Hours':'720'},body:'x'.repeat(n)});
@@ -100,7 +100,7 @@ test('anonymous multi-file transfers create one sealed, expiring link with isola
     const download=(t,file)=>fetch(b+'/api/public/download',{method:'POST',headers:form,body:new URLSearchParams({token:t,file})});
     const finish=t=>post('/api/inbox/transfer/finish',t);
     const settings=await fetch(b+'/api/inbox').then(r=>r.json());
-    assert.equal(settings.sharing,true);assert.equal(settings.maxTransfer,25);assert.equal(settings.maxFiles,20);
+    assert.equal(settings.sharing,true);assert.equal(settings.maxTransfer,25);assert.equal(settings.maxFiles,20);assert.doesNotMatch(await fetch(b).then(r=>r.text()),/href="\/admin"/);
     assert.equal((await create(24,'https://evil.example')).status,403);assert.equal((await create(25)).status,400);
     const empty=(await (await create()).json()).token;assert.equal((await finish(empty)).status,400);
     const r=await create(6);assert.equal(r.status,201);const {token:t}=await r.json();

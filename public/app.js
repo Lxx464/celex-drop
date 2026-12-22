@@ -96,7 +96,7 @@ if($('inbox-view')){
   try {
     const settings=await api('/api/inbox');
     $('inbox-limit').textContent=settings.sharing?`Max. ${size(settings.maxFile)} per file · ${size(settings.maxTransfer)} per transfer · ${settings.maxFiles} files`:`Max. ${size(settings.maxFile)} per file · Stored for ${settings.retentionHours} hours`;
-    $('inbox-files').disabled=false;show($('manage-link'),settings.adminAtSameOrigin);
+    $('inbox-files').disabled=false;
     if(settings.sharing)transferUI(settings);
     else{
       $('inbox-title').textContent='Send files';$('inbox-desc').textContent='Files are delivered privately to the server owner.';

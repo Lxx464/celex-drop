@@ -6,7 +6,7 @@
 
 Built for a small Linux server or NAS with Node.js, SQLite and plain HTML/CSS/JavaScript. No third-party runtime npm dependencies, external database, cloud API or build step for the frontend.
 
-**Current version: 0.3.0 (early release).** Public sharing is opt-in. The application is not independently security-audited.
+**Current version: 0.3.1 (early release).** Public sharing is opt-in. The application is not independently security-audited.
 
 ## Features
 
@@ -59,7 +59,7 @@ PUBLIC_LINKS_ENABLED=1
 PUBLIC_INBOX_ENABLED=1
 ```
 
-Then run `docker compose up -d --force-recreate`. The home page becomes the public transfer composer; `/admin` retains password authentication. Prefer a separate private admin hostname or additional proxy access controls. If only `PUBLIC_LINKS_ENABLED` is enabled, administrators can create links but visitors cannot create their own transfers. With only `PUBLIC_INBOX_ENABLED` enabled, the home page is a private-delivery inbox instead.
+Then run `docker compose up -d --force-recreate`. The home page becomes the public transfer composer with no management link. Administrators can navigate directly to `/admin`, which retains password authentication. Prefer a separate private admin hostname or additional proxy access controls. If only `PUBLIC_LINKS_ENABLED` is enabled, administrators can create links but visitors cannot create their own transfers. With only `PUBLIC_INBOX_ENABLED` enabled, the home page is a private-delivery inbox instead.
 
 Public users can select up to 20 files, choose an expiry time, and receive a single download link. Files and links from unfinished transfers expire after one hour. Completed transfers cannot be changed by link recipients. The link is displayed once after the transfer is finalized; copy it before leaving.
 
