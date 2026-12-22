@@ -24,12 +24,17 @@ function origin(value, name) {
 }
 const APP = origin(env.APP_ORIGIN || 'http://127.0.0.1:8787', 'APP_ORIGIN');
 const PUBLIC = env.PUBLIC_LINKS_ENABLED === '1' ? origin(env.PUBLIC_ORIGIN || '', 'PUBLIC_ORIGIN') : null;
+// An open inbox is opt-in and independent from token-based links.
+const INBOX = env.PUBLIC_INBOX_ENABLED === '1' ? origin(env.PUBLIC_ORIGIN || APP.origin, 'PUBLIC_ORIGIN') : null;
 if ((env.ADMIN_PASSWORD || '').length < 16 || (env.ADMIN_PASSWORD || '').length > 256) throw new Error('ADMIN_PASSWORD must be 16–256 chars');
 const salt = randomBytes(32);
 const passwordHash = scryptSync(env.ADMIN_PASSWORD, salt, 32);
 const scryptAsync = promisify(scrypt);
 const maxFile = intEnv('MAX_FILE_BYTES', 200 * 1024 ** 2, 1, 10 * 1024 ** 3);
 const maxStorage = intEnv('MAX_STORAGE_BYTES', 2 * 1024 ** 3, maxFile, 1024 ** 4);
+const maxInbox = intEnv('MAX_INBOX_BYTES', Math.max(1, Math.min(256 * 1024 ** 2, Math.floor(maxStorage / 4))), 1, maxStorage);
+const maxInboxFile = Math.min(maxInbox, maxFile);
+const inboxFileLimit = 50;
 const maxUploads = intEnv('MAX_CONCURRENT_UPLOADS', 2, 1, 4);
 const dataDir = path.resolve(env.DATA_DIR || path.join(root, 'data'));
 const blobs = path.join(dataDir, 'files');
@@ -68,6 +73,7 @@ function cleanup() {
 }
 const sessions = new Map(), rate = new Map(), pending = new Map();
 let reservedBytes = 0, activeUploads = 0, activeLogins = 0;
+let inboxReservedBytes = 0, inboxActiveUploads = 0;
 cleanup(); setInterval(cleanup, 60000).unref();
 const cookieName = APP.protocol === 'https:' ? '__Host-celex_session' : 'celex_session';
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status=status; } }
@@ -120,20 +126,25 @@ function bearer(req) { const m=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.a
 function grantOr404(t,kind) { const g=getGrant(t,kind); if(!g) fail(404,'Link ungültig, abgelaufen oder widerrufen.'); return g; }
 function used() { return Number(db.prepare('SELECT COALESCE(SUM(bytes),0) AS n FROM files').get().n); }
 function publicInfo(g) { return {id:g.id,kind:g.kind,label:g.label,created:g.created,expires:g.expires,revoked:Boolean(g.revoked),max_files:g.max_files,max_bytes:g.max_bytes,used_files:g.used_files,used_bytes:g.used_bytes,file_id:g.file_id}; }
-async function upload(req, grant=null) {
+async function upload(req, grant=null, inbox=false) {
   if(req.headers['content-type']!=='application/octet-stream') fail(415,'Binärdatei erwartet.');
   const bytes=Number(req.headers['content-length']);
   if(!Number.isSafeInteger(bytes)||bytes<1) fail(411,'Dateigröße fehlt oder Datei ist leer.');
-  if(bytes>maxFile) fail(413,'Datei überschreitet das Größenlimit.');
+  if(bytes>(inbox?maxInboxFile:maxFile)) fail(413,'Datei überschreitet das Größenlimit.');
   const name=safeName(req.headers['x-file-name']);
-  const retention=grant ? 7*86400000 : bounded(Number(req.headers['x-retention-hours']||168),1,720,'Speicherdauer')*3600000;
+  const retention=inbox ? 86400000 : grant ? 7*86400000 : bounded(Number(req.headers['x-retention-hours']||168),1,720,'Speicherdauer')*3600000;
   if(activeUploads>=maxUploads) fail(429,'Zu viele laufende Uploads.');
   if(db.prepare('SELECT COUNT(*) AS n FROM files').get().n+activeUploads>=2000) fail(507,'Dateianzahl-Limit erreicht.');
   if(used()+reservedBytes+bytes>maxStorage) fail(507,'Speicherlimit erreicht.');
+  if(inbox){
+    const q=db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS bytes FROM files WHERE source='inbox'").get();
+    if(q.n+inboxActiveUploads>=inboxFileLimit||q.bytes+inboxReservedBytes+bytes>maxInbox) fail(507,'Der öffentliche Eingang ist voll. Bitte später erneut versuchen.');
+  }
   const p=grant ? (pending.get(grant.id)||{files:0,bytes:0}):null;
   if(grant&&(grant.used_files+p.files+1>grant.max_files||grant.used_bytes+p.bytes+bytes>grant.max_bytes)) fail(413,'Upload-Limit dieses Links erreicht.');
   if(p){p.files++;p.bytes+=bytes;pending.set(grant.id,p);}
   activeUploads++; reservedBytes+=bytes;
+  if(inbox){inboxActiveUploads++;inboxReservedBytes+=bytes;}
   const id=randomUUID(), part=blobPath(id)+'.part';
   let actual=0, moved=false;
   try {
@@ -147,7 +158,7 @@ async function upload(req, grant=null) {
     renameSync(part,blobPath(id)); moved=true;
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare('INSERT INTO files VALUES (?,?,?,?,?,?)').run(id,name,bytes,now(),now()+retention,grant?.id||null);
+      db.prepare('INSERT INTO files VALUES (?,?,?,?,?,?)').run(id,name,bytes,now(),now()+retention,inbox?'inbox':grant?.id||null);
       if(grant) db.prepare('UPDATE grants SET used_files=used_files+1,used_bytes=used_bytes+? WHERE id=?').run(bytes,grant.id);
       db.exec('COMMIT');
     } catch(e){db.exec('ROLLBACK');throw e;}
@@ -157,6 +168,7 @@ async function upload(req, grant=null) {
     throw e;
   } finally {
     activeUploads--;reservedBytes-=bytes;
+    if(inbox){inboxActiveUploads--;inboxReservedBytes-=bytes;}
     if(p){p.files--;p.bytes-=bytes;if(!p.files)pending.delete(grant.id);}
   }
 }
@@ -178,7 +190,17 @@ const server=http.createServer(async(req,res)=>{
     if(!req.url.startsWith('/')||req.url.startsWith('//')) fail(400,'Ungültige Anfrage.');
     const url=new URL(req.url,'http://localhost'); const p=url.pathname, method=req.method;
     if(method==='GET'&&p==='/health') return json(res,200,{ok:true});
-    if(method==='GET'&&staticFiles.has(p)) { if(req.headers.host!==APP.host&&req.headers.host!==PUBLIC?.host) fail(404,'Nicht gefunden.'); return staticResponse(res,...staticFiles.get(p)); }
+    if(method==='GET'&&staticFiles.has(p)) { if(req.headers.host!==APP.host&&req.headers.host!==PUBLIC?.host&&req.headers.host!==INBOX?.host) fail(404,'Nicht gefunden.'); return staticResponse(res,...staticFiles.get(p)); }
+    if(method==='GET'&&p==='/'&&INBOX&&req.headers.host===INBOX.host) return staticResponse(res,'inbox.html','text/html; charset=utf-8');
+    if(p==='/api/inbox'||p==='/api/inbox/upload') {
+      matchHost(req,INBOX);
+      if(method==='GET'&&p==='/api/inbox') return json(res,200,{maxFile:maxInboxFile,retentionHours:24,adminAtSameOrigin:INBOX.host===APP.host});
+      if(method==='POST'&&p==='/api/inbox/upload') {
+        sameOrigin(req,INBOX);throttle('inbox',30,60000);await upload(req,null,true);
+        return json(res,201,{ok:true});
+      }
+      fail(404,'Nicht gefunden.');
+    }
     if(p==='/share'||p==='/receive'||p.startsWith('/api/public/')) {
       matchHost(req,PUBLIC);
       if(method==='GET'&&(p==='/share'||p==='/receive')) return staticResponse(res,'public.html','text/html; charset=utf-8');
@@ -190,7 +212,7 @@ const server=http.createServer(async(req,res)=>{
       fail(404,'Nicht gefunden.');
     }
     matchHost(req,APP);
-    if(method==='GET'&&p==='/') return staticResponse(res,'index.html','text/html; charset=utf-8');
+    if(method==='GET'&&(p==='/'||p==='/admin')) return staticResponse(res,'index.html','text/html; charset=utf-8');
     if(method==='POST'&&p==='/api/login') {
       sameOrigin(req,APP);throttle('login',15,60000);
       const b=await bodyJson(req);const password=typeof b.password==='string'?b.password:'';
@@ -202,7 +224,7 @@ const server=http.createServer(async(req,res)=>{
     if(method==='GET'&&p==='/api/session') { const a=auth(req);return json(res,200,{csrf:a.session.csrf}); }
     if(method==='GET'&&p==='/api/dashboard') {
       auth(req);const files=db.prepare('SELECT * FROM files WHERE expires>? ORDER BY created DESC').all(now());const grants=db.prepare('SELECT * FROM grants WHERE expires>? ORDER BY created DESC').all(now()).map(publicInfo);
-      return json(res,200,{files,grants,used:used(),limit:maxStorage,maxFile,publicEnabled:Boolean(PUBLIC)});
+      return json(res,200,{files,grants,used:used(),limit:maxStorage,maxFile,publicEnabled:Boolean(PUBLIC),inboxEnabled:Boolean(INBOX)});
     }
     if(method==='GET'&&p.startsWith('/api/file/')) {auth(req);return download(res,getFile(p.slice('/api/file/'.length)));}
     if(method==='POST'&&p==='/api/logout') {const a=adminWrite(req);sessions.delete(a.key);setCookie(res,'',0);return json(res,200,{ok:true});}
@@ -228,4 +250,4 @@ const server=http.createServer(async(req,res)=>{
   }
 });
 server.requestTimeout=300000;server.headersTimeout=15000;server.keepAliveTimeout=5000;server.maxHeadersCount=60;server.maxConnections=64;
-server.listen(intEnv('PORT',8787,1,65535),env.HOST||'127.0.0.1',()=>console.log('Celex Drop started. External links:',PUBLIC?'enabled':'disabled'));
+server.listen(intEnv('PORT',8787,1,65535),env.HOST||'127.0.0.1',()=>console.log('Celex Drop started. External links:',PUBLIC?'enabled':'disabled','Open inbox:',INBOX?'enabled':'disabled'));
