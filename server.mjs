@@ -203,7 +203,11 @@ const server=http.createServer(async(req,res)=>{
     }
     if(p==='/share'||p==='/receive'||p.startsWith('/api/public/')) {
       matchHost(req,PUBLIC);
-      if(method==='GET'&&(p==='/share'||p==='/receive')) return staticResponse(res,'public.html','text/html; charset=utf-8');
+      if(method==='GET'&&(p==='/share'||p==='/receive')) {
+        // Same-origin form POST downloads need a non-opaque Origin. Fragments are not sent as referrers.
+        if(p==='/share') res.setHeader('Referrer-Policy','same-origin');
+        return staticResponse(res,'public.html','text/html; charset=utf-8');
+      }
       // Token authorization is independent from admin cookies. No CORS is offered.
       if(method==='GET'&&p==='/api/public/share') { const g=grantOr404(bearer(req),'share'); const f=getFile(g.file_id||''); if(!f) fail(404,'Datei nicht verfügbar.'); return json(res,200,{name:f.name,bytes:f.bytes,expires:Math.min(f.expires,g.expires)}); }
       if(method==='POST'&&p==='/api/public/download') { sameOrigin(req,PUBLIC); if(req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded') fail(415,'Ungültige Anfrage.');const params=new URLSearchParams(await readBody(req,256)); const g=grantOr404(params.get('token'),'share'); return download(res,getFile(g.file_id||'')); }

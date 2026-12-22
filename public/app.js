@@ -61,7 +61,7 @@ if($('inbox-view')){
   async function perform(fn){try{await fn();}catch(e){if(e.status===401)loggedOut();notice(e.message,true);}}
   function render(){
     $('storage-number').textContent=size(state.used);$('storage-detail').textContent=`von ${size(state.limit)} verwendet`;$('storage-bar').value=Math.min(100,state.used/state.limit*100);$('max-file').textContent=`Max. ${size(state.maxFile)} pro Datei`;
-    $('link-status').textContent=state.publicEnabled?'Externe Links aktiviert':'Externe Links deaktiviert';$('link-status').classList.toggle('on',state.publicEnabled);$('new-request').disabled=!state.publicEnabled;
+    $('link-status').textContent=state.publicEnabled?'Externe Links aktiviert':'Externe Links deaktiviert';$('link-status').classList.toggle('on',state.publicEnabled);$('new-request').disabled=!state.publicEnabled;show($('inbox-status'),state.inboxEnabled);$('inbox-status').textContent='Öffentlicher Eingang aktiv · 24 h';
     const files=$('file-list');files.replaceChildren();
     if(!state.files.length)files.append(mk('p','empty','Noch keine Dateien hochgeladen.'));
     for(const f of state.files){const d=mk('a','button','Download');d.href=`/api/file/${f.id}`;const s=action('Teilen',()=>openGrant('share',f));s.disabled=!state.publicEnabled;const del=action('Löschen',()=>perform(async()=>{if(!confirm(`„${f.name}“ wirklich löschen? Alle zugehörigen Freigaben werden ungültig.`))return;await write(`/api/file/${f.id}`,'DELETE');await refresh();notice('Datei gelöscht.');}),'subtle danger');files.append(row('↧',f.name,`${size(f.bytes)} · ${f.source==='inbox'?'Öffentlicher Eingang':f.source?'Empfangen':'Hochgeladen'} · bis ${date(f.expires)}`,[d,s,del]));}
