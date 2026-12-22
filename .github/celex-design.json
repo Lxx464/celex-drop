@@ -1,10 +1,10 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "action": {
-    "dark": "#f1ebdd",
-    "light": "#141938"
+    "dark": "#e1ff24",
+    "light": "#e1ff24"
   },
-  "sans": "Instrument Sans",
+  "sans": "Inter",
   "mono": "Martian Mono",
-  "display": "Instrument Serif"
+  "display": "Inter"
 }

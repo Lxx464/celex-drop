@@ -42,7 +42,7 @@ p { margin-bottom: 12px; }
 .auth-panel h1 { margin-bottom: 24px; }
 .drop-zone { min-height: 140px; border: 1px dashed var(--line-hard); display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; text-align: center; margin: 12px 0; border-radius: var(--r-md); background: var(--sunken); }
 .drop-zone.over { border-color: var(--accent); background: var(--raised); }
-.button, button, nav .subtle { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--line-hard); border-radius: var(--r-pill); min-height: 36px; padding: 8px 16px; font: 500 11px/1.2 var(--font-mono); font-stretch: 87.5%; letter-spacing: .04em; text-transform: uppercase; cursor: pointer; color: var(--text); background: transparent; text-decoration: none; margin: 0; text-align: center; transition: background 90ms, color 90ms, border-color 90ms; }
+.button, button, nav .subtle { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--line-hard); border-radius: var(--r-pill); min-height: 44px; padding: 8px 16px; font: 500 11px/1.2 var(--font-mono); font-stretch: 87.5%; letter-spacing: .04em; text-transform: uppercase; cursor: pointer; color: var(--text); background: transparent; text-decoration: none; margin: 0; text-align: center; transition: background 90ms, color 90ms, border-color 90ms; }
 .button:hover, button:hover, nav .subtle:hover { background: var(--hover); border-color: var(--muted); }
 .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-ink); }
@@ -121,7 +121,7 @@ dialog::backdrop { background: #000b; }
   .public-main h1 { font-size: 28px; }
   .public-panel { padding: 0; }
   .notice { bottom: 14px; right: 14px; left: 14px; max-width: none; }
-  .button, button, nav .subtle, .actions .button, .actions button { min-height: 40px; }
+  .button, button, nav .subtle, .actions .button, .actions button { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .button, button, nav .subtle { transition: none; } }
 
@@ -146,7 +146,7 @@ dialog::backdrop { background: #000b; }
 .mode-switch { display: inline-flex; gap: 4px; background: var(--surface); border: 1px solid var(--line); padding: 3px; border-radius: var(--r-pill); margin-bottom: 20px; }
 .mode-switch button { min-height: 32px; border-color: transparent; padding: 6px 16px; }
 .mode-switch button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-#paste-files { min-height: 36px; margin-top: 0; }
+#paste-files { min-height: 44px; margin-top: 0; }
 .qr-panel { margin: 16px 0; text-align: center; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-md); }
 .qr-panel canvas { display: block; max-width: 100%; height: auto; margin: 0 auto 12px; image-rendering: pixelated; background: #fff; }
 .request-panel { margin-top: 24px; padding: 24px; border: 1px solid var(--line-hard); border-radius: var(--r-lg); background: var(--surface); }
@@ -155,4 +155,8 @@ dialog::backdrop { background: #000b; }
 #collection-controls { margin: 16px 0; }
 .collection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 #collection-empty { margin: 24px 0; }
-@media (max-width: 480px) { .request-panel { padding: 16px; } .request-panel #open-collection { width: 100%; } .mode-switch button { min-height: 40px; } }
+@media (max-width: 480px) { .request-panel { padding: 16px; } .request-panel #open-collection { width: 100%; } .mode-switch button { min-height: 44px; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .primary:active:not(:disabled) { transform: scale(.98); }
+}
