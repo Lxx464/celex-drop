@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add optional imprint and privacy pages, linked in the footer of every page. The operator keeps their content in `data/legal/`, see [docs/legal-pages.md](docs/legal-pages.md). Without these files nothing changes.
+
 ## 0.7.0
 
 - Require browser-side encryption for every new public file and text transfer, including password-protected and one-time transfers. Remove the opt-out.
