@@ -56,6 +56,16 @@
                 <p id="transfer-password-help" class="small muted">8–128 characters. Share the password separately.</p>
               </div>
             </div>
+            <div class="transfer-options">
+              <div class="protection-setting">
+                <label class="check-label"><input type="checkbox" id="one-time-transfer" aria-describedby="one-time-help">One-Time Drop</label>
+                <p id="one-time-help" class="muted small option-help hidden">The link stops working after one completed download or text retrieval.</p>
+              </div>
+              <div class="protection-setting">
+                <label class="check-label"><input type="checkbox" id="encrypt-transfer" aria-describedby="encrypt-help">Encrypted Drop</label>
+                <p id="encrypt-help" class="muted small option-help hidden"></p>
+              </div>
+            </div>
             <button id="start-transfer" class="primary" type="button" disabled>Create link</button>
           </div>
           <div id="inbox-list" class="upload-list" aria-live="polite"></div>
@@ -79,7 +89,7 @@
             <label for="receipt-url">Transfer receipt — keep for yourself</label>
             <div class="link-field"><input readonly id="receipt-url" spellcheck="false"><button id="copy-receipt" type="button">Copy link</button></div>
             <p id="receipt-copy-status" class="small muted copy-status" role="status"></p>
-            <p class="muted small link-help">Check completed downloads or text views until expiry. Keep this status link separate from the share link.</p>
+            <p class="muted small link-help">Check downloads or revoke and delete this transfer. Keep this private control link to yourself.</p>
             <a id="open-receipt" href="#" target="_blank" rel="noopener noreferrer" class="button">View receipt</a>
           </div>
           <div class="result-actions"><button id="new-transfer" type="button">Send more files</button></div>

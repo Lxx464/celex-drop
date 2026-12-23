@@ -130,5 +130,51 @@ try{
   await receiptPage.locator('#refresh-receipt').click();await receiptPage.waitForFunction(()=>document.querySelector('#receipt-downloads').textContent==='1');assert.equal(await receiptPage.locator('#receipt-text-views').textContent(),'1');
   await checkLayout(receiptPage,'receipt',['#refresh-receipt']);
   await guestPage.reload();await guestPage.locator('#unlock-form').waitFor({state:'visible'});
+  // Private control permits revocation without admin credentials.
+  await checkLayout(receiptPage,'transfer-control',['#revoke-transfer','#delete-transfer']);
+  receiptPage.once('dialog',d=>d.accept());await receiptPage.locator('#revoke-transfer').click();
+  await receiptPage.waitForFunction(()=>document.querySelector('#receipt-meta').textContent.startsWith('Revoked'));
+  await guestPage.reload();await guestPage.getByText('Link is invalid, expired or revoked.',{exact:true}).waitFor();
+  // Encrypted single-use multi-file transfer: key never appears in HTTP requests.
+  const encryptedPage=await desktop.newPage();encryptedPage.on('pageerror',e=>errors.push(e.message));
+  const sent=[];encryptedPage.on('request',request=>{if(request.url().includes('/api/inbox/transfer')&&request.method()==='POST')sent.push(request.postDataBuffer());});
+  await encryptedPage.goto(base);await encryptedPage.locator('#transfer-settings').waitFor({state:'visible'});
+  await encryptedPage.locator('#inbox-files').setInputFiles([
+    {name:'Confidential name.txt',mimeType:'text/plain',buffer:Buffer.from('CONFIDENTIAL_CONTENT_A')},
+    {name:'Second name.txt',mimeType:'text/plain',buffer:Buffer.from('CONFIDENTIAL_CONTENT_B')}
+  ]);
+  await encryptedPage.locator('#one-time-transfer').check();await encryptedPage.locator('#encrypt-transfer').check();
+  await checkLayout(encryptedPage,'encrypted-compose',['#transfer-hours','#start-transfer']);
+  await encryptedPage.locator('#start-transfer').click();await encryptedPage.locator('#receipt-section').waitFor({state:'visible'});
+  const encryptedLink=await encryptedPage.locator('#transfer-url').inputValue(),encryptedReceipt=await encryptedPage.locator('#receipt-url').inputValue();
+  assert.match(encryptedLink,/\/share#[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/);
+  const [capability,key]=new URL(encryptedLink).hash.slice(1).split('.');
+  for(const body of sent.filter(Boolean))for(const value of [key,'Confidential name.txt','CONFIDENTIAL_CONTENT_A','CONFIDENTIAL_CONTENT_B'])assert.ok(!body.includes(Buffer.from(value)));
+  await encryptedPage.locator('#show-transfer-qr').click();await encryptedPage.locator('#transfer-qr canvas').waitFor({state:'visible'});
+  const encryptedRecipient=await guest.newPage();encryptedRecipient.on('pageerror',e=>errors.push(e.message));
+  await encryptedRecipient.goto(base+'/share#'+capability);await encryptedRecipient.getByText('The encryption key is missing or incorrect. Use the complete share link.',{exact:true}).waitFor();
+  await encryptedRecipient.goto(encryptedLink);await encryptedRecipient.locator('#retrieve-transfer').waitFor({state:'visible'});
+  await checkLayout(encryptedRecipient,'encrypted-recipient',['#retrieve-transfer']);
+  const privateReceipt=await desktop.newPage();privateReceipt.on('pageerror',e=>errors.push(e.message));
+  await privateReceipt.goto(encryptedReceipt);await privateReceipt.locator('#receipt-content').waitFor({state:'visible'});
+  assert.equal(await privateReceipt.locator('#receipt-downloads').textContent(),'0');
+  await encryptedRecipient.locator('#retrieve-transfer').click();await encryptedRecipient.locator('#save-local').waitFor({state:'visible'});
+  await encryptedRecipient.getByText('Confidential name.txt',{exact:true}).waitFor();
+  await checkLayout(encryptedRecipient,'decrypted-files',['#save-local','#shared-files .actions button']);
+  const [decryptedZip]=await Promise.all([encryptedRecipient.waitForEvent('download'),encryptedRecipient.locator('#save-local').click()]);
+  const zipData=readFileSync(await decryptedZip.path());assert.equal(zipData.readUInt32LE(0),0x04034b50);assert.ok(zipData.includes(Buffer.from('CONFIDENTIAL_CONTENT_A')));assert.ok(zipData.includes(Buffer.from('CONFIDENTIAL_CONTENT_B')));
+  await privateReceipt.locator('#refresh-receipt').click();await privateReceipt.waitForFunction(()=>document.querySelector('#receipt-downloads').textContent==='1');
+  await encryptedRecipient.reload();await encryptedRecipient.getByText('This one-time transfer has already been used.',{exact:true}).waitFor();
+  privateReceipt.once('dialog',d=>d.accept());await privateReceipt.locator('#delete-transfer').click();await privateReceipt.waitForFunction(()=>document.querySelector('#receipt-meta').textContent.startsWith('Deleted'));
+  await encryptedRecipient.reload();await encryptedRecipient.getByText('Link is invalid, expired or revoked.',{exact:true}).waitFor();
+  // Single-use plaintext is not retrieved just by opening the recipient page.
+  const onceText=await desktop.newPage();onceText.on('pageerror',e=>errors.push(e.message));
+  await onceText.goto(base);await onceText.locator('#mode-text').click();await onceText.locator('#text-input').fill('Single-use note');
+  await onceText.locator('#one-time-transfer').check();await onceText.locator('#start-transfer').click();await onceText.locator('#receipt-section').waitFor({state:'visible'});
+  const onceTextLink=await onceText.locator('#transfer-url').inputValue();
+  await guestPage.goto(onceTextLink);await guestPage.locator('#retrieve-transfer').waitFor({state:'visible'});assert.equal(await guestPage.locator('#received-text').isVisible(),false);
+  await guestPage.reload();await guestPage.locator('#retrieve-transfer').click();await guestPage.locator('#received-text').waitFor({state:'visible'});
+  assert.equal(await guestPage.locator('#received-text').inputValue(),'Single-use note');
+  await guestPage.reload();await guestPage.getByText('This one-time transfer has already been used.',{exact:true}).waitFor();
   assert.deepEqual(errors,[]);console.log('Browser smoke test passed: desktop login/upload/share, mobile anonymous download/request upload, dashboard update, no horizontal overflow or page errors.');
 }finally{await browser?.close();child.kill();await new Promise(r=>child.once('exit',r));rmSync(data,{recursive:true,force:true});}

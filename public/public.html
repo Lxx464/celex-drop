@@ -32,6 +32,15 @@
         </div>
         <p class="muted small" id="receipt-detail">Counts completed server responses, not unique recipients or proof that a file was saved.</p>
         <button id="refresh-receipt" type="button">Refresh status</button>
+        <section id="receipt-control" class="receipt-control hidden">
+          <h2>Transfer control</h2>
+          <p class="muted small" id="control-detail">Revocation blocks future downloads. Copies already received cannot be recalled.</p>
+          <div class="control-actions">
+            <button id="revoke-transfer" type="button" class="danger">Revoke link</button>
+            <button id="delete-transfer" type="button" class="danger">Delete transfer</button>
+          </div>
+          <p id="control-status" class="small muted copy-status" role="status"></p>
+        </section>
       </section>
       <div id="public-content" class="hidden">
         <div class="result-heading">
@@ -43,12 +52,18 @@
           <div class="collection-actions"><button type="button" id="refresh-collection">Refresh files</button><button type="button" id="close-collection" class="subtle danger">Close uploads</button></div>
         </div>
         <p id="collection-empty" class="muted hidden">No files received yet. Refresh once someone has uploaded files.</p>
+        <div id="retrieve-panel" class="field hidden">
+          <p id="retrieve-detail" class="muted small"></p>
+          <button type="button" id="retrieve-transfer" class="primary">Open transfer</button>
+          <p id="retrieve-status" class="small muted copy-status" role="status"></p>
+        </div>
         <div id="text-result" class="field hidden">
           <label for="received-text">Shared text</label>
           <textarea id="received-text" rows="8" readonly spellcheck="false"></textarea>
           <button id="copy-text" class="primary" type="button">Copy text</button>
           <p id="text-copy-status" class="small muted copy-status" role="status"></p>
         </div>
+        <button id="save-local" class="button hidden" type="button">Download</button>
         <div id="shared-files" class="file-list hidden"></div>
         <form id="download-form" method="post" action="/api/public/download" class="hidden">
           <input type="hidden" name="token" id="download-token">

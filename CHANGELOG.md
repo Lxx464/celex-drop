@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Add One-Time Drop with durable exclusive retrieval claims, explicit text retrieval and whole-transfer ZIP download.
+- Extend new private receipts with revocation and scoped public transfer deletion while retaining read-only legacy receipts.
+- Add Encrypted Drop with browser-only AES-256-GCM keys, encrypted names and manifest, direct local file/text retrieval, and local ZIP export.
+- Limit encrypted envelopes to 32 MiB or lower configured quotas; keep ordinary upload limits unchanged.
+- Add encryption, policy, control and responsive browser regression tests.
+
 ## 0.5.0
 
 - Inset the native-select replacement chevrons and reserve consistent space for labels.

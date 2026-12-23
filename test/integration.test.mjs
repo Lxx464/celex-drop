@@ -331,3 +331,143 @@ test('Text Drop respects byte and file quotas, UTF-8, protection, and distinct t
     assert.equal((await get('/api/public/receipt',receipt)).status,200);
   }finally{await stop(local);}
 });
+
+test('One-Time Drop seals the entire transfer, admits only one concurrent retrieval and retains a private control receipt',async()=>{
+  const local=await start(true,4,true,{MAX_FILE_BYTES:'256',MAX_STORAGE_BYTES:'2048'});
+  try{
+    const b=local.base;
+    const get=(route,t)=>fetch(b+route,{headers:{Authorization:'Bearer '+t}});
+    const post=(route,t,body,origin=b)=>fetch(b+route,{method:'POST',headers:{Origin:origin,...(t?{Authorization:'Bearer '+t}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    const send=(t,name,contents)=>fetch(b+'/api/inbox/transfer/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','X-File-Name':name},body:contents});
+    const dl=(t,file)=>fetch(b+'/api/public/download',{method:'POST',headers:{Origin:b,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:t,...(file?{file}:{})})});
+    const create=async(oneTime=true,mode='files')=>(await (await post('/api/inbox/transfer',null,{hours:6,oneTime,mode})).json()).token;
+    const finish=async(t)=>await (await post('/api/inbox/transfer/finish',t)).json();
+    const t=await create(),a=await (await send(t,'one.txt','one')).json();await send(t,'two.txt','two');
+    const result=await finish(t),share=secretOf(result.link),receipt=secretOf(result.receiptLink);
+    assert.equal(result.oneTime,true);
+    assert.equal((await (await get('/api/public/share',share)).json()).oneTime,true);
+    assert.equal((await dl(share,a.id)).status,400);
+    assert.equal((await post('/api/public/receipt/control',share,{action:'delete'})).status,404);
+    assert.equal((await post('/api/public/receipt/control',receipt,{action:'revoke'},'https://other.invalid')).status,403);
+    const responses=await Promise.all([dl(share,'all'),dl(share,'all'),dl(share,'all')]);
+    assert.equal(responses.filter(r=>r.status===200).length,1);assert.ok(responses.filter(r=>r.status!==200).every(r=>[409,410].includes(r.status)));
+    const zip=responses.find(r=>r.ok);assert.equal(Buffer.from(await zip.arrayBuffer()).readUInt32LE(0),0x04034b50);
+    assert.equal((await get('/api/public/share',share)).status,410);
+    assert.equal((await dl(share,'all')).status,410);
+    const status=await (await get('/api/public/receipt',receipt)).json();assert.ok(status.consumed);assert.equal(status.downloads,1);assert.equal(status.control,true);
+    const other=await create(false);await send(other,'other.txt','other');const o=await finish(other),oShare=secretOf(o.link),oReceipt=secretOf(o.receiptLink);
+    assert.equal((await post('/api/public/receipt/control',receipt,{action:'delete'})).status,200);
+    assert.equal((await (await get('/api/public/receipt',receipt)).json()).deleted,true);
+    assert.equal((await get('/api/public/share',oShare)).status,200);
+    assert.equal(await (await dl(oShare)).text(),'other');
+    assert.equal((await post('/api/public/receipt/control',oReceipt,{action:'revoke'})).status,200);
+    assert.equal((await get('/api/public/share',oShare)).status,404);
+    assert.equal((await post('/api/public/receipt/control',oReceipt,{action:'delete'})).status,200);
+    const txt=await create(true,'text');await send(txt,'text.txt','a note');const tr=await finish(txt),ts=secretOf(tr.link),rr=secretOf(tr.receiptLink);
+    assert.equal((await (await get('/api/public/share',ts)).json()).text,true);
+    assert.equal((await (await get('/api/public/text',ts)).json()).text,'a note');
+    assert.equal((await dl(ts)).status,410);assert.equal((await (await get('/api/public/receipt',rr)).json()).textViews,1);
+    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
+    try{
+      assert.equal(db.prepare('SELECT id FROM grants WHERE hash=?').get(createHash('sha256').update(share).digest('hex')),undefined);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM files WHERE name IN (?,?,?)').get('one.txt','two.txt','other.txt').n,0);
+    }finally{db.close();}
+  }finally{await stop(local);}
+});
+
+test('Encrypted Drop stores only opaque envelopes, separates the key and receipt, and combines with protection and single use',async()=>{
+  const {encryptDrop,decryptDrop}=await import('../public/encryption.mjs');
+  const local=await start(true,4,true,{MAX_FILE_BYTES:'8192',MAX_STORAGE_BYTES:'65536'});
+  try{
+    const b=local.base,keyed=await encryptDrop([new File(['private file contents'],'private-name.txt')],'files'),data=Buffer.from(await keyed.file.arrayBuffer());
+    const post=(route,t,body)=>fetch(b+route,{method:'POST',headers:{Origin:b,...(t?{Authorization:'Bearer '+t}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    const get=(route,t,u)=>fetch(b+route,{headers:{Authorization:'Bearer '+t,...(u?{'X-Drop-Unlock':u}:{})}});
+    const send=(t,name,contents)=>fetch(b+'/api/inbox/transfer/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','X-File-Name':name},body:contents});
+    const dl=(t,u,file)=>fetch(b+'/api/public/download',{method:'POST',headers:{Origin:b,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:t,...(u?{unlock:u}:{}),...(file?{file}:{})})});
+    assert.equal((await post('/api/inbox/transfer',null,{hours:1,encrypted:true,keyCheck:'invalid'})).status,400);
+    const password='test-encrypted-password';
+    const {token:t}=await (await post('/api/inbox/transfer',null,{hours:1,oneTime:true,encrypted:true,keyCheck:keyed.keyCheck,password})).json();
+    assert.equal((await send(t,'private-name.txt',data)).status,400);
+    assert.equal((await send(t,keyed.file.name,data)).status,201);
+    assert.equal((await send(t,keyed.file.name,data)).status,413);
+    const r=await (await post('/api/inbox/transfer/finish',t)).json(),share=secretOf(r.link),receipt=secretOf(r.receiptLink);
+    assert.equal(r.encrypted,true);assert.ok(!r.link.includes(keyed.key));assert.equal(r.files[0].name,'encrypted-drop.bin');
+    assert.equal((await get('/api/public/share',share)).status,401);
+    assert.equal((await dl(share)).status,401);
+    const u=(await (await post('/api/public/unlock',share,{password})).json()).unlock;
+    const m=await (await get('/api/public/share',share,u)).json();assert.equal(m.keyCheck,keyed.keyCheck);assert.equal(m.encrypted,true);assert.equal(m.files,undefined);assert.equal(m.text,undefined);
+    assert.equal((await get('/api/public/text',share,u)).status,404);
+    assert.equal((await dl(share,u,'all')).status,400);
+    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
+    try{
+      const files=db.prepare('SELECT * FROM files').all();assert.equal(files.length,1);assert.equal(files[0].name,'encrypted-drop.bin');
+      const stored=readFileSync(path.join(local.data,'files',files[0].id));assert.deepEqual(stored,data);
+      for(const value of [keyed.key,'private file contents','private-name.txt'])assert.ok(!stored.includes(Buffer.from(value)));
+      const rows=JSON.stringify(db.prepare('SELECT * FROM transfer_options').all());assert.ok(!rows.includes(keyed.key));
+      assert.equal(db.prepare('SELECT id FROM grants WHERE hash=?').get(createHash('sha256').update(share).digest('hex')),undefined);
+    }finally{db.close();}
+    assert.equal((await get('/api/public/share',receipt)).status,404);
+    assert.equal((await get('/api/public/receipt',share)).status,404);
+    const response=await dl(share,u);assert.equal(response.status,200);const decoded=await decryptDrop(await response.arrayBuffer(),keyed.key);
+    assert.equal(decoded.files[0].name,'private-name.txt');assert.equal(Buffer.from(decoded.files[0].data).toString(),'private file contents');
+    assert.equal((await dl(share,u)).status,410);
+    const status=await (await get('/api/public/receipt',receipt)).json();assert.equal(status.downloads,1);assert.ok(status.consumed);assert.equal(status.keyCheck,undefined);
+    assert.equal((await post('/api/public/receipt/control',receipt,{action:'delete'})).status,200);
+    const invalid=await (await post('/api/inbox/transfer',null,{hours:1,encrypted:true,keyCheck:keyed.keyCheck})).json();
+    await send(invalid.token,keyed.file.name,Buffer.alloc(64));assert.equal((await post('/api/inbox/transfer/finish',invalid.token)).status,400);
+  }finally{await stop(local);}
+});
+
+test('new administrator receipts can revoke but not delete original files; older receipts remain read-only',async()=>{
+  const local=await start(true,4,true,{MAX_FILE_BYTES:'256',MAX_STORAGE_BYTES:'2048'});
+  try{
+    const b=local.base,login=await fetch(b+'/api/login',{method:'POST',headers:{Origin:b,'Content-Type':'application/json'},body:JSON.stringify({password})});
+    const cookie=login.headers.get('set-cookie').split(';')[0],csrf=(await login.json()).csrf,auth={Origin:b,Cookie:cookie,'X-CSRF-Token':csrf};
+    const file=await (await fetch(b+'/api/upload',{method:'POST',headers:{...auth,'Content-Type':'application/octet-stream','X-File-Name':'owner.txt'},body:'owner file'})).json();
+    const grant=async(oneTime=false)=>await (await fetch(b+'/api/grants',{method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({kind:'share',fileId:file.id,hours:1,oneTime})})).json();
+    const control=(t,action)=>fetch(b+'/api/public/receipt/control',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify({action})});
+    const g=await grant(),t=secretOf(g.receiptLink);
+    assert.equal((await control(t,'delete')).status,403);assert.equal((await control(t,'revoke')).status,200);
+    assert.equal((await fetch(b+'/api/file/'+file.id,{headers:{Cookie:cookie}})).status,200);
+    const legacy=await grant(),r=secretOf(legacy.receiptLink),db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
+    db.prepare('DELETE FROM transfer_options WHERE grant_id=?').run(legacy.id);db.close();
+    assert.equal((await control(r,'revoke')).status,403);assert.equal((await fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+secretOf(legacy.link)}})).status,200);
+    const once=await grant(true),share=secretOf(once.link);
+    const retrieve=()=>fetch(b+'/api/public/download',{method:'POST',headers:{Origin:b,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:share})});
+    assert.equal(await (await retrieve()).text(),'owner file');assert.equal((await retrieve()).status,410);
+    assert.equal((await fetch(b+'/api/file/'+file.id,{headers:{Cookie:cookie}})).status,200);
+  }finally{await stop(local);}
+});
+
+test('single-use interrupted streams release their claim; interrupted process claims fail closed after restart',async()=>{
+  const extra={MAX_FILE_BYTES:String(12*1024**2),MAX_STORAGE_BYTES:String(64*1024**2)};
+  const local=await start(true,2,true,extra);
+  try{
+    const b=local.base;
+    const post=(route,t,body)=>fetch(b+route,{method:'POST',headers:{Origin:b,...(t?{Authorization:'Bearer '+t}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    const receipt=t=>fetch(b+'/api/public/receipt',{headers:{Authorization:'Bearer '+t}}).then(r=>r.json());
+    const make=async(bytes)=>{
+      const {token:t}=await (await post('/api/inbox/transfer',null,{hours:1,oneTime:true})).json();
+      assert.equal((await fetch(b+'/api/inbox/transfer/upload',{method:'POST',headers:{Origin:b,Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','X-File-Name':'stream.bin'},body:Buffer.alloc(bytes,0x55)})).status,201);
+      const r=await (await post('/api/inbox/transfer/finish',t)).json();return {share:secretOf(r.link),receipt:secretOf(r.receiptLink)};
+    };
+    const f=await make(10*1024**2),body=new URLSearchParams({token:f.share}).toString();
+    await new Promise((resolve,reject)=>{
+      const req=http.request(b+'/api/public/download',{method:'POST',headers:{Origin:b,'Content-Type':'application/x-www-form-urlencoded','Content-Length':Buffer.byteLength(body)}},res=>{assert.equal(res.statusCode,200);res.destroy();resolve();});
+      req.on('error',reject);req.end(body);
+    });
+    let r;
+    for(let i=0;i<100;i++){r=await receipt(f.receipt);if(!r.inProgress)break;await new Promise(resolve=>setTimeout(resolve,10));}
+    assert.equal(r.inProgress,false);assert.equal(r.downloads,0);assert.equal(r.consumed,null);
+    const dl=await fetch(b+'/api/public/download',{method:'POST',headers:{Origin:b,'Content-Type':'application/x-www-form-urlencoded'},body});
+    assert.equal(dl.status,200);assert.equal((await dl.arrayBuffer()).byteLength,10*1024**2);assert.equal((await receipt(f.receipt)).downloads,1);
+    const uncertain=await make(16),db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
+    // Simulate a process crash after a durable claim but before successful completion.
+    db.prepare('UPDATE transfer_options SET claimed=1 WHERE grant_id=(SELECT grant_id FROM receipts WHERE hash=?)').run(createHash('sha256').update(uncertain.receipt).digest('hex'));db.close();
+    const old=local.child;old.kill();await new Promise(resolve=>old.once('exit',resolve));
+    local.child=spawn(process.execPath,['--max-old-space-size=32','--max-semi-space-size=1','server.mjs'],{env:{...process.env,...extra,PORT:new URL(b).port,HOST:'127.0.0.1',DATA_DIR:local.data,APP_ORIGIN:b,PUBLIC_ORIGIN:b,PUBLIC_LINKS_ENABLED:'1',PUBLIC_INBOX_ENABLED:'1',ADMIN_PASSWORD:password},stdio:'ignore'});
+    for(let i=0;i<100;i++){try{if((await fetch(b+'/health')).ok)break;}catch{}await new Promise(resolve=>setTimeout(resolve,25));}
+    const view=await receipt(uncertain.receipt);assert.ok(view.consumed);assert.equal(view.inProgress,false);assert.equal(view.downloads,0);
+    assert.equal((await fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+uncertain.share}})).status,410);
+  }finally{await stop(local);}
+});

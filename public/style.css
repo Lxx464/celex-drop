@@ -205,3 +205,13 @@ dialog::backdrop { background: #000b; }
 @media (prefers-reduced-motion: reduce) { .button, button, nav .subtle { transition: none; } }
 
 #public-content:has(#text-result:not(.hidden)) #download-button { width: 100%; }
+
+.transfer-options { display: grid; gap: 0; min-width: 0; }
+.transfer-options .protection-setting { gap: 0; }
+.option-help { padding-left: 30px; padding-bottom: var(--space-2); }
+.receipt-control { display: grid; gap: var(--space-3); padding-top: var(--space-5); border-top: 1px solid var(--line); }
+.receipt-control h2 { font-size: 18px; }
+.control-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.control-actions button { flex: 1 1 140px; }
+#retrieve-panel { gap: var(--space-3); }
+#retrieve-transfer, #save-local { width: 100%; }
