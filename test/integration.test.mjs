@@ -10,6 +10,13 @@ import {encryptDrop,decryptDrop,createRequestKeys,requestPublicKey,requestPrivat
 import net from 'node:net';
 import http from 'node:http';
 const password='private-test-password-2026';
+// The server writes to the same database from another process, so wait for its locks instead of failing.
+function openDb(data){const db=new DatabaseSync(path.join(data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');return db;}
+// The server records a completed download just after sending the response, so a fast client can still see the previous state.
+async function until(read,done){let value;for(let i=0;i<200;i++){value=await read();if(done(value))break;await new Promise(r=>setTimeout(r,10));}return value;}
+// 409 means a one-time download is still being recorded; the caller asserts the final status.
+const settled=send=>until(send,r=>r.status!==409);
+const counted=read=>until(read,r=>r.downloads>0);
 async function freePort(){const s=net.createServer();return await new Promise((resolve,reject)=>{s.on('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});}
 async function start(enabled,concurrency=4,inbox=false,extra={}){const port=await freePort(),base=`http://127.0.0.1:${port}`,data=mkdtempSync(path.join(tmpdir(),'celex-test-'));let log='';const child=spawn(process.execPath,['--max-old-space-size=32','--max-semi-space-size=1','server.mjs'],{env:{...process.env,PORT:String(port),HOST:'127.0.0.1',DATA_DIR:data,APP_ORIGIN:base,PUBLIC_LINKS_ENABLED:enabled?'1':'0',PUBLIC_INBOX_ENABLED:inbox?'1':'0',PUBLIC_ORIGIN:base,ADMIN_PASSWORD:password,MAX_FILE_BYTES:'32',MAX_STORAGE_BYTES:'100',MAX_CONCURRENT_UPLOADS:String(concurrency),...extra},stdio:['ignore','pipe','pipe']});child.stdout.on('data',d=>log+=d);child.stderr.on('data',d=>log+=d);for(let i=0;i<100;i++){try{if((await fetch(base+'/health')).ok)return{base,data,child};}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,25));}child.kill();rmSync(data,{recursive:true,force:true});throw new Error('Server did not start: '+log);}
 async function stop(s){s.child.kill();await new Promise(r=>s.child.once('exit',r));rmSync(s.data,{recursive:true,force:true});}
@@ -25,7 +32,7 @@ test('admin login checks origin/password, returns protected cookie; dashboard re
 test('owner upload, filename policy, invalid retention, file-size limit and download attachment',async()=>{const auth={Cookie:cookie,'X-CSRF-Token':csrf};assert.equal((await upload('/api/upload','a',auth,'../evil.txt')).status,400);assert.equal((await upload('/api/upload','a',{...auth,'X-Retention-Hours':'9999'})).status,400);assert.equal((await upload('/api/upload','x'.repeat(33),auth)).status,413);assert.equal((await upload('/api/upload','',auth)).status,411);const r=await upload('/api/upload','hello',auth,'Grüße.txt');assert.equal(r.status,201);ownerFile=(await r.json()).id;const d=await admin('/api/file/'+ownerFile);assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/^attachment;/);assert.equal(d.headers.get('content-type'),'application/octet-stream');assert.equal(await d.text(),'hello');assert.equal((await req('/api/file/'+ownerFile)).status,401);assert.equal((await admin('/api/dashboard').then(r=>r.json())).used,5);assert.equal(readdirSync(path.join(svc.data,'files')).length,1);});
 // Seed pre-upgrade rows directly, without restoring insecure creation routes.
 function legacyGrant(data,{kind='share',fileId=null,label='Legacy',expired=false,receipt=false}={}){
-  const token=randomBytes(32).toString('base64url'),id=randomUUID(),receiptToken=randomBytes(32).toString('base64url'),db=new DatabaseSync(path.join(data,'drop.sqlite'));
+  const token=randomBytes(32).toString('base64url'),id=randomUUID(),receiptToken=randomBytes(32).toString('base64url'),db=openDb(data);
   const hash=v=>createHash('sha256').update(v).digest('hex');
   try{
     db.prepare('INSERT INTO grants(id,hash,kind,file_id,label,created,expires,max_files,max_bytes) VALUES(?,?,?,?,?,?,?,?,?)').run(id,hash(token),kind,fileId,label,Date.now(),Date.now()+(expired?-100:3600000),1,8);
@@ -42,7 +49,7 @@ test('legacy share links remain readable, isolated and revocable; plaintext link
   const d=await req('/api/public/download',{method:'POST',headers:{Origin:base,'Content-Type':'application/x-www-form-urlencoded'},body:`token=${shareToken}`});
   assert.equal(d.status,200);assert.equal(await d.text(),'hello');
   assert.equal((await req('/api/public/download',{method:'POST',headers:{Origin:'https://else.example','Content-Type':'application/x-www-form-urlencoded'},body:`token=${shareToken}`})).status,403);
-  const db=new DatabaseSync(path.join(svc.data,'drop.sqlite'));try{assert.notEqual(db.prepare('SELECT hash FROM grants WHERE id=?').get(shareId).hash,shareToken);}finally{db.close();}
+  const db=openDb(svc.data);try{assert.notEqual(db.prepare('SELECT hash FROM grants WHERE id=?').get(shareId).hash,shareToken);}finally{db.close();}
   assert.equal((await publicReq('/api/dashboard',shareToken)).status,401);
 });
 test('legacy request links cannot accept new plaintext, but existing private uploads remain',async()=>{
@@ -54,7 +61,7 @@ test('legacy request links cannot accept new plaintext, but existing private upl
   assert.equal((await upload('/api/public/upload','1234',auth)).status,410);
   assert.equal((await upload('/api/public/upload','x',{Authorization:`Bearer ${shareToken}`})).status,404);
   // A prior upload already in private storage must not be modified by the upgrade.
-  const id=randomUUID(),db=new DatabaseSync(path.join(svc.data,'drop.sqlite'));
+  const id=randomUUID(),db=openDb(svc.data);
   try{writeFileSync(path.join(svc.data,'files',id),'1234');db.prepare('INSERT INTO files VALUES (?,?,?,?,?,?)').run(id,'legacy.txt',4,Date.now(),Date.now()+3600000,requestId);}finally{db.close();}
   assert.equal(await (await admin('/api/file/'+id)).text(),'1234');
 });
@@ -157,7 +164,7 @@ test('mandatory encryption seals multi-file transfers and rejects plaintext at e
     const result=await decryptDrop(await (await c.download(share)).arrayBuffer(),p.key);
     assert.deepEqual(result.files.map(f=>[f.name,Buffer.from(f.data).toString()]),[['Grüße.txt','hello'],['Grüße (2).txt','world']]);
     assert.equal(Buffer.from(await bundleZip(result.files).arrayBuffer()).readUInt32LE(0),0x04034b50);
-    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));
+    const db=openDb(local.data);
     try{const id=db.prepare('SELECT grant_id FROM receipts WHERE hash=?').get(createHash('sha256').update(receipt).digest('hex')).grant_id;db.prepare('UPDATE grants SET expires=? WHERE id=?').run(Date.now()-100,id);}finally{db.close();}
     assert.equal((await c.get('/api/public/share',share)).status,404);assert.equal((await c.download(share)).status,404);
   }finally{await stop(local);}
@@ -195,7 +202,7 @@ test('encrypted Request Drop separates encryption and retrieval keys, rejects ra
     const downloaded=await (await c.download(r.c,f.id)).arrayBuffer();
     const decoded=await decryptRequestFile(downloaded,r.priv);assert.equal(decoded.name,'one.txt');assert.equal(Buffer.from(decoded.data).toString(),'secret');
     await assert.rejects(decryptRequestFile(downloaded,other.priv));
-    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));
+    const db=openDb(local.data);
     try{const row=db.prepare('SELECT * FROM files WHERE id=?').get(f.id);assert.equal(row.name,'encrypted-drop.bin');const bytes=readFileSync(path.join(local.data,'files',f.id));assert.deepEqual(bytes,Buffer.from(downloaded));for(const value of ['one.txt','secret',r.keys.privateKey])assert.ok(!bytes.includes(Buffer.from(value)));
       const raw=JSON.stringify(db.prepare('SELECT * FROM request_crypto').all());assert.ok(!raw.includes(r.keys.privateKey)&&!raw.includes(r.keys.publicKey));
       assert.equal(db.prepare('SELECT id FROM grants WHERE hash=?').get(createHash('sha256').update(r.u).digest('hex')),undefined);
@@ -286,8 +293,8 @@ test('encrypted protected transfers isolate capabilities, password unlocks and r
     assert.deepEqual(opened.files.map(f=>Buffer.from(f.data).toString()),['one','two']);
     assert.equal((await c.download(r.share,'invalid',unlock)).status,400);
     const other=await c.share([asFile('other')],{password:pw});assert.equal((await c.get('/api/public/share',other.share,unlock)).status,401);
-    assert.equal((await (await c.get('/api/public/receipt',r.receipt)).json()).downloads,1);
-    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));try{const secrets=db.prepare('SELECT * FROM share_passwords').all();assert.equal(secrets.length,2);assert.notDeepEqual(secrets[0].salt,secrets[1].salt);assert.equal(secrets[0].digest.length,32);}finally{db.close();}
+    assert.equal((await counted(async()=>(await c.get('/api/public/receipt',r.receipt)).json())).downloads,1);
+    const db=openDb(local.data);try{const secrets=db.prepare('SELECT * FROM share_passwords').all();assert.equal(secrets.length,2);assert.notDeepEqual(secrets[0].salt,secrets[1].salt);assert.equal(secrets[0].digest.length,32);}finally{db.close();}
     assert.equal((await c.post('/api/public/receipt/control',r.receipt,{action:'revoke'})).status,200);
     assert.equal((await c.download(r.share,undefined,unlock)).status,404);
   }finally{await stop(local);}
@@ -302,7 +309,7 @@ test('Text Drop is encrypted, literal UTF-8 and counted as envelope retrievals',
     const {unlock}=await (await c.post('/api/public/unlock',r.share,{password:'text-drop-fixture'})).json();
     assert.equal((await c.get('/api/public/text',r.share,unlock)).status,404);
     assert.deepEqual(await decryptDrop(await (await c.download(r.share,undefined,unlock)).arrayBuffer(),r.plan.key),{kind:'text',text:value});
-    const counts=await (await c.get('/api/public/receipt',r.receipt)).json();assert.equal(counts.downloads,1);assert.equal(counts.textViews,0);
+    const counts=await counted(async()=>(await c.get('/api/public/receipt',r.receipt)).json());assert.equal(counts.downloads,1);assert.equal(counts.textViews,0);
     await assert.rejects(encryptDrop([asFile('x'.repeat(65537))],'text'),/too large/);
   }finally{await stop(local);}
 });
@@ -316,14 +323,14 @@ test('One-Time Drop admits one concurrent encrypted retrieval and preserves scop
     const responses=await Promise.all([c.download(r.share),c.download(r.share),c.download(r.share)]);
     assert.equal(responses.filter(r=>r.status===200).length,1);assert.ok(responses.filter(r=>r.status!==200).every(r=>[409,410].includes(r.status)));
     assert.equal((await decryptDrop(await responses.find(r=>r.ok).arrayBuffer(),r.plan.key)).files.length,2);
-    assert.equal((await c.get('/api/public/share',r.share)).status,410);
-    assert.equal((await c.download(r.share)).status,410);
+    assert.equal((await until(()=>c.get('/api/public/share',r.share),v=>v.status===410)).status,410);
+    assert.equal((await settled(()=>c.download(r.share))).status,410);
     const status=await (await c.get('/api/public/receipt',r.receipt)).json();assert.ok(status.consumed);assert.equal(status.downloads,1);
     const other=await c.share([asFile('other')]);assert.equal((await c.post('/api/public/receipt/control',r.receipt,{action:'delete'})).status,200);
     assert.equal((await (await c.get('/api/public/receipt',r.receipt)).json()).deleted,true);
     assert.equal((await c.get('/api/public/share',other.share)).status,200);
     const txt=await c.share([asFile('a note')],{oneTime:true},'text');assert.deepEqual(await decryptDrop(await (await c.download(txt.share)).arrayBuffer(),txt.plan.key),{kind:'text',text:'a note'});
-    assert.equal((await c.download(txt.share)).status,410);
+    assert.equal((await settled(()=>c.download(txt.share))).status,410);
   }finally{await stop(local);}
 });
 
@@ -350,7 +357,7 @@ test('Encrypted Drop stores only opaque envelopes, separates the key and receipt
     const m=await (await get('/api/public/share',share,u)).json();assert.equal(m.keyCheck,keyed.keyCheck);assert.equal(m.encrypted,true);assert.equal(m.files,undefined);assert.equal(m.text,undefined);
     assert.equal((await get('/api/public/text',share,u)).status,404);
     assert.equal((await dl(share,u,'all')).status,400);
-    const db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
+    const db=openDb(local.data);
     try{
       const files=db.prepare('SELECT * FROM files').all();assert.equal(files.length,1);assert.equal(files[0].name,'encrypted-drop.bin');
       const stored=readFileSync(path.join(local.data,'files',files[0].id));assert.deepEqual(stored,data);
@@ -362,7 +369,7 @@ test('Encrypted Drop stores only opaque envelopes, separates the key and receipt
     assert.equal((await get('/api/public/receipt',share)).status,404);
     const response=await dl(share,u);assert.equal(response.status,200);const decoded=await decryptDrop(await response.arrayBuffer(),keyed.key);
     assert.equal(decoded.files[0].name,'private-name.txt');assert.equal(Buffer.from(decoded.files[0].data).toString(),'private file contents');
-    assert.equal((await dl(share,u)).status,410);
+    assert.equal((await settled(()=>dl(share,u))).status,410);
     const status=await (await get('/api/public/receipt',receipt)).json();assert.equal(status.downloads,1);assert.ok(status.consumed);assert.equal(status.keyCheck,undefined);
     assert.equal((await post('/api/public/receipt/control',receipt,{action:'delete'})).status,200);
     const invalid=await (await post('/api/inbox/transfer',null,{hours:1,encrypted:true,keyCheck:keyed.keyCheck})).json();
@@ -380,7 +387,7 @@ test('administrator shares are encrypted copies; their deletion never deletes th
     assert.equal((await c.send(t,plan.file,plan.file.name,'/api/admin/transfer/upload',auth)).status,201);
     const r=await c.finish(t,'/api/admin/transfer/finish',auth),share=secretOf(r.link),receipt=secretOf(r.receiptLink);
     const decoded=await decryptDrop(await (await c.download(share)).arrayBuffer(),plan.key);assert.equal(Buffer.from(decoded.files[0].data).toString(),'owner file');
-    assert.equal((await c.download(share)).status,410);
+    assert.equal((await settled(()=>c.download(share))).status,410);
     assert.equal((await c.post('/api/public/receipt/control',receipt,{action:'delete'})).status,200);
     assert.equal(await (await fetch(b+'/api/file/'+file.id,{headers:auth})).text(),'owner file');
     const old=legacyGrant(local.data,{fileId:file.id,receipt:true});
@@ -411,8 +418,8 @@ test('single-use interrupted streams release their claim; interrupted process cl
     for(let i=0;i<100;i++){r=await receipt(f.receipt);if(!r.inProgress)break;await new Promise(resolve=>setTimeout(resolve,10));}
     assert.equal(r.inProgress,false);assert.equal(r.downloads,0);assert.equal(r.consumed,null);
     const dl=await fetch(b+'/api/public/download',{method:'POST',headers:{Origin:b,'Content-Type':'application/x-www-form-urlencoded'},body});
-    assert.equal(dl.status,200);assert.equal((await dl.arrayBuffer()).byteLength,f.bytes);assert.equal((await receipt(f.receipt)).downloads,1);
-    const uncertain=await make(16),db=new DatabaseSync(path.join(local.data,'drop.sqlite'));db.exec('PRAGMA busy_timeout=5000');
+    assert.equal(dl.status,200);assert.equal((await dl.arrayBuffer()).byteLength,f.bytes);assert.equal((await counted(()=>receipt(f.receipt))).downloads,1);
+    const uncertain=await make(16),db=openDb(local.data);
     // Simulate a process crash after a durable claim but before successful completion.
     db.prepare('UPDATE transfer_options SET claimed=1 WHERE grant_id=(SELECT grant_id FROM receipts WHERE hash=?)').run(createHash('sha256').update(uncertain.receipt).digest('hex'));db.close();
     const old=local.child;old.kill();await new Promise(resolve=>old.once('exit',resolve));
