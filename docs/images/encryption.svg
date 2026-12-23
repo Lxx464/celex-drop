@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" role="img" aria-labelledby="t d" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" fill="#101010">
+  <title id="t">How a transfer is encrypted</title>
+  <desc id="d">The sender's browser encrypts the files. The server stores only encrypted data. The key reaches the recipient inside the link and is never sent to the server.</desc>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z"/></marker></defs>
+  <rect width="1200" height="400" rx="16" fill="#F8F7F2"/>
+  <g fill="#fff" stroke="#101010" stroke-width="2">
+    <rect x="48" y="180" width="280" height="130" rx="8"/>
+    <rect x="460" y="180" width="280" height="130" rx="8"/>
+    <rect x="872" y="180" width="280" height="130" rx="8"/>
+  </g>
+  <g font-size="24" font-weight="700">
+    <text x="72" y="228">Sender's browser</text>
+    <text x="484" y="228">Celex Drop server</text>
+    <text x="896" y="228">Recipient's browser</text>
+  </g>
+  <g font-size="19" fill="#4F4F48">
+    <text x="72" y="260">Encrypts names</text><text x="72" y="285">and contents</text>
+    <text x="484" y="260">Stores encrypted data,</text><text x="484" y="285">deletes it after expiry</text>
+    <text x="896" y="260">Decrypts and saves</text><text x="896" y="285">the files</text>
+  </g>
+  <g fill="none" stroke="#101010" stroke-width="2">
+    <path d="M328 245H458" marker-end="url(#a)"/>
+    <path d="M740 245H870" marker-end="url(#a)"/>
+    <path d="M188 180V84H1012V178" marker-end="url(#a)" stroke-dasharray="7 6"/>
+  </g>
+  <rect x="390" y="56" width="420" height="56" rx="8" fill="#E1FF24" stroke="#101010" stroke-width="2"/>
+  <text x="600" y="91" font-size="21" font-weight="700" text-anchor="middle">Link with the key, sent by you</text>
+  <text x="600" y="355" font-size="19" fill="#4F4F48" text-anchor="middle">The part of the link that holds the key is never sent to the server.</text>
+</svg>
