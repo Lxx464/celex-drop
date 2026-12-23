@@ -6,7 +6,7 @@
 
 Built for a small Linux server or NAS with Node.js, SQLite and plain HTML/CSS/JavaScript. No third-party runtime npm dependencies, external database, cloud API or build step for the frontend.
 
-**Current version: 0.5.0 (early release).** Public sharing is opt-in. The application is not independently security-audited.
+**Current version: 0.6.0 (early release).** Public sharing is opt-in. The application is not independently security-audited.
 
 ## Features
 
@@ -16,6 +16,9 @@ Built for a small Linux server or NAS with Node.js, SQLite and plain HTML/CSS/Ja
 - Transfer Receipt: a private status link with completed downloads, last activity and text views
 - Text Drop: share up to 64 KiB of plain text, with direct copy/download
 - Protected Drop: optional password protection for file and text links
+- One-Time Drop: one completed payload retrieval, with atomic admission
+- Transfer Control: revoke a link or delete a public transfer using its private receipt
+- Encrypted Drop: authenticated client-side encryption for file contents, filenames and text
 - Request Drop: generate a sender-only upload link and a separate private collection link
 - Files available for 1, 6 or 24 hours; automatic expiry and cleanup
 - Individual downloads or a streamed ZIP archive (no second disk copy)
@@ -77,6 +80,22 @@ Enable **Password protection** for a file or text transfer, using a unique passw
 
 Save the **Transfer receipt** link privately. It shows the count and last time of completed download responses and, for Text Drop, text views. It cannot access the files, password or recipient identity. Counts reflect server responses, not unique people or proof that a file was saved. Existing shares created before version 0.5.0 remain usable but have no receipt. New administrator-created file links also support password protection and receipts. Request Drop remains separate.
 
+### One-Time Drop and Transfer Control
+
+Enable **One-Time Drop** for files or text. Opening the link or unlocking a password does not consume it. A multi-file plaintext transfer must be downloaded as a single ZIP; a text recipient explicitly reveals the text. One completed payload response consumes the link. Concurrent retrievals cannot both claim it. If the connection closes before the response completes, the claim is released; if the server crashes with an outstanding claim, recovery conservatively consumes it because completion is uncertain. This is a server-side single-use link, not DRM or proof that the recipient saved the contents. A recipient can retain or copy any received content.
+
+New receipts are private **Transfer Control** capabilities: revoke a link to block future retrievals, or delete the stored files of that public transfer. Revocation does not remove existing copies or interrupt already-started downloads. Deletion unlinks the transfer's stored files, not unrelated uploads or backups. Administrator-created share links can be revoked but the original administrator file cannot be deleted with a receipt. Receipts from 0.5.x remain read-only, because they were originally issued only as status capabilities. One-time retrieval disables the link but retains server data until expiry or explicit deletion.
+
+### Encrypted Drop
+
+Enable **Encrypted Drop** before sharing files or text. The sender's browser creates a fresh random 256-bit AES-GCM key and random 96-bit nonce using Web Crypto. It encrypts the filenames, manifest and content into one authenticated envelope, then uploads only that ciphertext with a generic filename. Multiple files can be decrypted together and saved individually or as a locally generated ZIP. The server sees the ciphertext size, access token, expiry, access activity, and a SHA-256 fingerprint of the random key; it doesn't receive the actual decryption key or original filenames or content. The key is included in the URL fragment alongside the independent share capability and is never sent with API requests. A missing or incorrect key is rejected in the recipient browser before retrieving the envelope.
+
+The full encrypted share link is sensitive: anyone with it (and any optional transfer password) can decrypt the transfer. Losing it means losing the encryption key; there is no recovery. Keep the receipt separate. Encrypting a transfer does not encrypt previously uploaded or administrator-managed files. Encryption can be combined with password protection and One-Time Drop. For single-use encrypted transfers the ciphertext response consumes the link; save the decrypted files or text before closing the page. A failed local decryption or save after the server completes the response cannot restore a single-use link. Its receipt counts ciphertext downloads, not local file saves or text copies.
+
+Encrypted transfers are limited to **32 MiB including the envelope**, or a lower configured upload/storage limit. Text still has a 64 KiB limit. This keeps browser-side whole-envelope authenticated encryption bounded; normal file limits are unchanged. HTTPS and a supported Web Crypto browser are required (loopback is supported for local development). There is no third-party key service, client analytics, or runtime dependency.
+
+**Threat model:** This protects encrypted content stored on the NAS or its backups against access to the stored data alone. It does not protect against a compromised browser, malicious/modified JavaScript served by the host, someone with the complete link, or an endpoint that has already decrypted the data. Encryption does not hide traffic size/timing or remove the need for HTTPS, safe file handling and abuse protection. No independent security audit has been performed.
+
 ### Request Drop and QR codes
 
 Choose **Request files** to generate two independent links without an account. Send the upload link (or its QR code) to the sender and keep the collection link private. The sender can upload but cannot list or download files. The collection link allows downloads, ZIP downloads and closing the upload request. Both links expire together after 1, 6 or 24 hours. Save the collection link immediately: it cannot be recovered from the upload link, and anyone possessing it can access the received files.
@@ -105,16 +124,17 @@ Use **Paste** or Ctrl/Cmd+V to add clipboard content to a transfer. Plain text b
 | Public transfer file count | 20 |
 | Public transfer size | min(public storage quota, 2 GiB) |
 | Public transfer expiry | 1–24 hours |
+| Encrypted transfer size | min(32 MiB, file and transfer limits), including envelope |
 
 Byte limits and the public quota are configurable in `.env`. Public upload attempts are limited to 30/minute globally; new transfers to 15/minute, with at most 10 unfinished transfers, 10 active public requests and 100 active links. These bounds are not a substitute for reverse proxy abuse protection. Empty files are not supported. Admin-created upload requests have separate per-link limits.
 
 ## Security and privacy
 
-Unprotected links are bearer capabilities: anyone possessing a valid link can download the corresponding files until expiry or revocation. Protected links additionally require a password. Share, upload and receipt capabilities are separated; protected link hashes are domain-separated so older releases cannot resolve them. Avoid downgrading with active transfers and back up the data directory before updating. Tokens are hashed at rest and carried in a URL fragment; only the relevant transfer's files are accessible. Revoking a link cannot recall downloaded copies or interrupt a download already in flight.
+Unprotected links are bearer capabilities, subject to expiry, revocation and any single-use policy. Protected links additionally require a password. Encrypted links also need their client-side key to decrypt the payload. Share, upload and receipt capabilities are separated; protected and policy-controlled link hashes are domain-separated so older releases cannot resolve them. Avoid downgrading with active transfers and back up the data directory before updating. Tokens are hashed at rest and carried in a URL fragment; only the relevant transfer's files are accessible. Revoking a link cannot recall downloaded copies or interrupt a download already in flight.
 
 Uploaded files are stored outside the static web root under random identifiers and served as attachments. The server checks authorization, origin, quotas and file size. Use a dedicated data directory; do not mount other NAS folders into the service.
 
-**There is no integrated malware scanner, sender verification, end-to-end encryption or at-rest encryption.** Treat unknown files as untrusted and scan them before opening. The server operator can access stored files. Do not expose an anonymous upload service unless you accept the associated abuse risk; the limits reduce storage use but cannot prevent all abuse or denial of service. Disable public transfers with `PUBLIC_INBOX_ENABLED=0` and recreate the container. See [SECURITY.md](SECURITY.md) for reporting.
+**There is no integrated malware scanner or sender verification.** Treat unknown files as untrusted and scan them before opening. Ordinary uploads and Protected Drop are not encrypted at rest; only optional Encrypted Drop provides client-side encrypted content, subject to the threat model above. Do not expose an anonymous upload service unless you accept the associated abuse risk; the limits reduce storage use but cannot prevent all abuse or denial of service. Disable public transfers with `PUBLIC_INBOX_ENABLED=0` and recreate the container. See [SECURITY.md](SECURITY.md) for reporting.
 
 ## Deploy updates and maintain data
 

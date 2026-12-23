@@ -1,3 +1,4 @@
+import {encryptDrop,decryptDrop,keyFingerprint,encryptedSize,bundleZip} from '/static/encryption.mjs';
 const $=id=>document.getElementById(id);
 const show=(el,visible=true)=>el.classList.toggle('hidden',!visible);
 const mk=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;};
@@ -9,6 +10,10 @@ async function api(url,options={}){
   const r=await fetch(url,{credentials:'same-origin',cache:'no-store',...options});
   let b;try{b=await r.json();}catch{b={error:'Unexpected server response.'};}
   if(!r.ok){const e=new Error(b.error||'Request failed.');e.status=r.status;throw e;}return b;
+}
+function saveBlob(blob,name){
+  const url=URL.createObjectURL(blob),a=mk('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 function action(label,fn,cls=''){const b=mk('button',cls,label);b.type='button';b.addEventListener('click',fn);return b;}
 function uploader(file,url,headers,onProgress){return new Promise((resolve,reject)=>{
@@ -119,8 +124,15 @@ function mountModes(settings,switchTransfer){
 function transferUI(settings) {
   const input=$('inbox-files'),zone=$('inbox-drop'),start=$('start-transfer'),list=$('selected-list');
   const textInput=$('text-input'),protect=$('protect-transfer'),password=$('transfer-password');
-  let files=[],busy=false,staging=null,failed=0,mode='files';
+  const oneTime=$('one-time-transfer'),encrypt=$('encrypt-transfer');
+  const cryptoAvailable=Boolean(globalThis.crypto?.subtle&&settings.maxEncrypted>=128);
+  let files=[],busy=false,staging=null,encryptedPlan=null,failed=0,mode='files';
   const textBytes=()=>new TextEncoder().encode(textInput.value).length;
+  const currentFiles=()=>mode==='text'?[new File([textInput.value],'text.txt',{type:'text/plain'})]:files;
+  function fitsEncrypted(){
+    if(!encrypt.checked)return true;
+    try{return encryptedSize(currentFiles(),mode)<=settings.maxEncrypted;}catch{return false;}
+  }
   const resetQR=mountQR($('show-transfer-qr'),$('transfer-qr'),$('transfer-url'));
   show($('transfer-settings'));
   function renderSelection(){
@@ -134,9 +146,15 @@ function transferUI(settings) {
     show($('selected-files'),files.length>0);
     show($('file-compose'),!isText);show($('text-compose'),isText);
     $('text-size').textContent=`${size(bytes)} / ${size(settings.maxText)}`;$('text-size').classList.toggle('error-text',bytes>settings.maxText);
-    for(const id of ['inbox-files','mode-send','mode-text','mode-request','paste-files','clear-files','transfer-hours','text-input','protect-transfer','transfer-password'])$(id).disabled=locked;
+    for(const id of ['inbox-files','mode-send','mode-text','mode-request','paste-files','clear-files','transfer-hours','text-input','protect-transfer','transfer-password','one-time-transfer','encrypt-transfer'])$(id).disabled=locked;
+    encrypt.disabled=locked||!cryptoAvailable;
     show($('transfer-password-field'),protect.checked);
-    start.disabled=busy||(!staging&&(isText?(!bytes||bytes>settings.maxText):!files.length));
+    show($('one-time-help'),oneTime.checked);
+    show($('encrypt-help'),encrypt.checked||!cryptoAvailable);
+    const fits=fitsEncrypted();
+    $('encrypt-help').textContent=cryptoAvailable?(fits||!(isText?bytes:files.length)?'Files and names are encrypted in your browser. Max. '+size(settings.maxEncrypted)+' including encryption overhead.':'This transfer exceeds the encrypted size limit of '+size(settings.maxEncrypted)+'.'):'Encrypted Drop requires HTTPS, browser crypto support and sufficient storage.';
+    $('encrypt-help').classList.toggle('error-text',encrypt.checked&&!fits&&Boolean(isText?bytes:files.length));
+    start.disabled=busy||(!staging&&((isText?(!bytes||bytes>settings.maxText):!files.length)||!fits));
     start.textContent=busy?'Uploading…':staging?'Retry creating link':'Create link';
   }
   function addFiles(added){
@@ -150,28 +168,36 @@ function transferUI(settings) {
   mountPaste($('paste-files'),addFiles,()=>mode==='files'&&!busy&&!staging&&!$('share-mode').classList.contains('hidden')&&!$('transfer-compose').classList.contains('hidden'));
   $('clear-files').addEventListener('click',()=>{files=[];renderSelection();});
   textInput.addEventListener('input',renderSelection);protect.addEventListener('change',()=>{if(!protect.checked)password.value='';renderSelection();if(protect.checked)password.focus();});
+  oneTime.addEventListener('change',renderSelection);encrypt.addEventListener('change',renderSelection);
   async function finish(){
     const result=await api('/api/inbox/transfer/finish',{method:'POST',headers:{Authorization:`Bearer ${staging}`}});
-    $('transfer-url').value=result.link;
-    $('transfer-result-meta').textContent=`${result.text?'Text Drop':result.count+' '+(result.count===1?'file':'files')}${result.protected?' · Password protected':''} · Expires ${date(result.expires)}`;
+    if(result.encrypted&&!encryptedPlan?.key)throw new Error('The encryption key was lost. Create a new transfer.');
+    $('transfer-url').value=result.link+(result.encrypted?'.'+encryptedPlan.key:'');
+    const resultFiles=result.encrypted?encryptedPlan.items:result.files;
+    const isText=mode==='text';
+    $('transfer-result-meta').textContent=`${isText?'Text Drop':resultFiles.length+' '+(resultFiles.length===1?'file':'files')}${result.encrypted?' · Encrypted':''}${result.oneTime?' · One-time':''}${result.protected?' · Password protected':''} · Expires ${date(result.expires)}`;
     $('transfer-partial').textContent='Some uploads failed. This link contains only the files on the server.';
     show($('transfer-partial'),failed>0);
-    $('transfer-success-list').replaceChildren(...result.files.map(f=>row('↧',f.name,size(f.bytes))));
-    show($('transfer-success-list'),!result.text);
-    $('transfer-help').textContent=result.protected?'The recipient must enter the password. Share it separately. Save both links now.':'Anyone with this link can access the transfer until expiry. Save both links now.';
+    $('transfer-success-list').replaceChildren(...resultFiles.map(f=>row('↧',f.name,size(f.bytes))));
+    show($('transfer-success-list'),!isText);
+    $('transfer-help').textContent=[result.encrypted?'The complete share link contains the decryption key. Without it, the data cannot be recovered.':'Anyone with the share link can access this transfer'+(result.protected?' with the password':'')+'.',result.oneTime?'The first completed retrieval disables the link.':'',result.protected?'Share the password separately.':'','Save both links now.'].filter(Boolean).join(' ');
     show($('receipt-section'),Boolean(result.receiptLink));$('receipt-url').value=result.receiptLink||'';$('open-receipt').href=result.receiptLink||'#';
-    $('new-transfer').textContent=result.text?'Share more text':'Send more files';
-    show($('transfer-compose'),false);show($('transfer-result'));$('copy-transfer').focus();staging=null;password.value='';
+    $('new-transfer').textContent=isText?'Share more text':'Send more files';
+    show($('transfer-compose'),false);show($('transfer-result'));$('copy-transfer').focus();staging=null;password.value='';encryptedPlan=null;files=[];textInput.value='';
   }
   start.addEventListener('click',async()=>{
-    if(busy||(!staging&&(mode==='text'?(!textBytes()||textBytes()>settings.maxText):!files.length)))return;
+    if(busy||(!staging&&((mode==='text'?(!textBytes()||textBytes()>settings.maxText):!files.length)||!fitsEncrypted())))return;
     if(!staging&&protect.checked&&(Array.from(password.value).length<8||Array.from(password.value).length>128)){notice('Use a password of 8–128 characters.',true);password.focus();return;}
     busy=true;renderSelection();
     try{
       if(!staging){
-        const result=await api('/api/inbox/transfer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hours:Number($('transfer-hours').value),mode,...(protect.checked?{password:password.value}:{})})});
+        if(encrypt.checked){
+          start.textContent='Encrypting…';
+          encryptedPlan=await encryptDrop(currentFiles(),mode,settings.maxEncrypted);
+        }else encryptedPlan=null;
+        const result=await api('/api/inbox/transfer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hours:Number($('transfer-hours').value),mode:encryptedPlan?'files':mode,oneTime:oneTime.checked,...(encryptedPlan?{encrypted:true,keyCheck:encryptedPlan.keyCheck}:{}),...(protect.checked?{password:password.value}:{})})});
         staging=result.token;failed=0;password.value='';$('inbox-list').replaceChildren();renderSelection();
-        const queue=mode==='text'?[new File([textInput.value],'text.txt',{type:'text/plain'})]:files;
+        const queue=encryptedPlan?[encryptedPlan.file]:currentFiles();
         for(const file of queue){
           const line=mk('div','upload-line'),status=mk('div','',file.name),progress=mk('progress');
           progress.max=100;progress.value=0;progress.setAttribute('aria-label',`Upload: ${file.name}`);line.append(status,progress);$('inbox-list').append(line);
@@ -180,13 +206,13 @@ function transferUI(settings) {
         }
       }
       start.textContent='Creating link…';await finish();
-    }catch(e){if(e.status===400||e.status===404){staging=null;}notice(e.message,true);}
+    }catch(e){if(e.status===400||e.status===404){staging=null;}if(!staging)encryptedPlan=null;notice(e.message,true);}
     finally{busy=false;renderSelection();}
   });
   $('copy-transfer').addEventListener('click',()=>copyValue($('transfer-url'),$('transfer-copy-status')));
   $('copy-receipt').addEventListener('click',()=>copyValue($('receipt-url'),$('receipt-copy-status')));
   function reset(){
-    resetQR();files=[];textInput.value='';staging=null;failed=0;protect.checked=false;password.value='';
+    resetQR();files=[];textInput.value='';staging=null;encryptedPlan=null;failed=0;protect.checked=false;oneTime.checked=false;encrypt.checked=false;password.value='';
     $('transfer-url').value=$('receipt-url').value='';$('open-receipt').href='#';$('transfer-copy-status').textContent=$('receipt-copy-status').textContent='';
     $('inbox-list').replaceChildren();show($('transfer-result'),false);show($('transfer-compose'));renderSelection();
   }
@@ -220,23 +246,77 @@ if($('inbox-view')){
 }else if(publicRoute){
   // Navigating between two share URLs may only change the fragment. Reauthorize and discard the previous view.
   window.addEventListener('hashchange',()=>location.reload());
-  const secret=location.hash.slice(1),kind=location.pathname==='/share'?'share':location.pathname==='/receipt'?'receipt':'request';
+  const [secret,encryptionKey,...extraParts]=location.hash.slice(1).split('.'),kind=location.pathname==='/share'?'share':location.pathname==='/receipt'?'receipt':'request';
   const h={Authorization:`Bearer ${secret}`};let state;
   async function refreshPublic(){state=await api(`/api/public/${kind}`,{headers:h});return state;}
   function loadingError(e){show($('public-loading'));$('public-loading').classList.add('error-text');$('public-loading').textContent=e.message;}
   async function renderReceipt(){
     await refreshPublic();show($('public-loading'),false);show($('receipt-content'));show($('recipient-note'),false);
-    $('receipt-meta').textContent=state.revoked?'Revoked':'Expires '+date(state.expires);
+    const status=state.deleted?'Deleted':state.revoked?'Revoked':state.consumed?'One-time link used':state.inProgress?'Download in progress':'Expires '+date(state.expires);
+    $('receipt-meta').textContent=status+[state.encrypted?'Encrypted':'',state.oneTime?'One-time':''].filter(Boolean).map(x=>' · '+x).join('');
+    show($('receipt-control'),state.control);
+    show($('revoke-transfer'),state.control&&!state.revoked&&!state.consumed);
+    show($('delete-transfer'),state.canDelete&&!state.deleted);
+    $('control-detail').textContent=state.deleted?'Transfer files were removed from the server.':state.canDelete?'Revoke to block future access, or delete the stored transfer. Copies already received cannot be recalled.':'Revoke to block future access. The original administrator file will be retained.';
     $('receipt-downloads').textContent=state.downloads;$('receipt-last-download').textContent=state.lastDownload?'Last: '+date(state.lastDownload):'No downloads yet';
     show($('receipt-text-stat'),state.text);$('receipt-text-views').textContent=state.textViews;$('receipt-last-text').textContent=state.lastTextView?'Last: '+date(state.lastTextView):'No text views yet';
   }
+  function localText(value){
+    $('received-text').value=value;show($('text-result'));show($('download-form'),false);
+    $('copy-text').onclick=()=>copyValue($('received-text'),$('text-copy-status'),'Text');
+    $('save-local').textContent='Download text';$('save-local').onclick=()=>saveBlob(new Blob([value],{type:'application/octet-stream'}),'text.txt');show($('save-local'));
+  }
+  function localFiles(files){
+    $('public-title').textContent=files.length===1?files[0].name:files.length+' files';
+    $('shared-files').replaceChildren(...files.map(f=>row('↧',f.name,size(f.data.length),[action('Download',()=>saveBlob(new Blob([f.data],{type:'application/octet-stream'}),f.name))])));
+    show($('shared-files'),files.length>1);
+    $('save-local').textContent=files.length===1?'Download file':'Download all (ZIP)';
+    $('save-local').onclick=()=>files.length===1?saveBlob(new Blob([files[0].data],{type:'application/octet-stream'}),files[0].name):saveBlob(bundleZip(files),'Celex-Drop.zip');
+    show($('save-local'));
+  }
+  async function receiveEncrypted(){
+    const body=new URLSearchParams({token:secret,...(h['X-Drop-Unlock']?{unlock:h['X-Drop-Unlock']}:{})});
+    const response=await fetch('/api/public/download',{method:'POST',body,cache:'no-store',credentials:'same-origin'});
+    if(!response.ok){let msg='Download failed.';try{msg=(await response.json()).error||msg;}catch{}const e=new Error(msg);e.status=response.status;throw e;}
+    if(Number(response.headers.get('Content-Length'))!==state.bytes||state.bytes>32*1024**2)throw new Error('Invalid encrypted download length.');
+    const packet=await response.arrayBuffer();
+    if(packet.byteLength!==state.bytes)throw new Error('Incomplete encrypted download.');
+    return decryptDrop(packet,encryptionKey);
+  }
+  function explicitRetrieval(encrypted){
+    const button=$('retrieve-transfer');
+    show($('download-form'),false);show($('retrieve-panel'));
+    $('retrieve-detail').textContent=(encrypted?'The contents will be decrypted locally in your browser. ':'')+(state.oneTime?'This transfer can only be retrieved once. Save the contents before leaving.':'');
+    button.textContent=encrypted?'Decrypt transfer':'Reveal text';
+    button.onclick=async()=>{
+      button.disabled=true;$('retrieve-status').textContent=encrypted?'Downloading and decrypting…':'Retrieving text…';
+      try{
+        if(encrypted){
+          const result=await receiveEncrypted();
+          if(result.kind==='text'){$('public-title').textContent='Text Drop';localText(result.text);}else localFiles(result.files);
+        }else localText((await api('/api/public/text',{headers:h})).text);
+        $('retrieve-detail').textContent=state.oneTime?'Retrieved. Save the contents before closing this page.':'Decrypted in this browser.';
+        $('retrieve-status').textContent='';show(button,false);
+      }catch(e){$('retrieve-status').textContent=e.message+(state.oneTime?' The link may already have been used if the server completed the response.':'');button.disabled=false;}
+    };
+  }
   async function renderRecipient(){
     await refreshPublic();
-    const text=state.text?await api('/api/public/text',{headers:h}):null;
+    if(kind==='share'&&state.encrypted){
+      if(!encryptionKey||await keyFingerprint(encryptionKey)!==state.keyCheck)throw new Error('The encryption key is missing or incorrect. Use the complete share link.');
+    }else if(encryptionKey!==undefined)throw new Error('The link is invalid.');
+    const text=state.text&&!state.oneTime?await api('/api/public/text',{headers:h}):null;
     show($('public-loading'),false);show($('unlock-form'),false);show($('public-content'));
     if(kind==='share'){
       $('public-title').textContent=state.text?'Text Drop':state.name;
-      $('public-detail').textContent=`${state.collection?`${state.files.length} ${state.files.length===1?'file':'files'} · `:''}${size(state.bytes)} · Expires ${date(state.expires)}`;
+      $('public-detail').textContent=`${state.collection?`${state.files.length} ${state.files.length===1?'file':'files'} · `:''}${size(state.bytes)}${state.oneTime?' · One-time':''} · Expires ${date(state.expires)}`;
+      if(state.encrypted||state.text&&state.oneTime){explicitRetrieval(state.encrypted);return;}
+      if(state.oneTime){
+        show($('retrieve-panel'));
+        $('retrieve-detail').textContent='This link is valid for one completed download. Save the entire transfer.';
+        show($('retrieve-transfer'),false);
+        $('download-form').addEventListener('submit',()=>{setTimeout(()=>{$('download-button').disabled=true;$('retrieve-status').textContent='Download requested. Reload to check whether the link has been used.';},0);});
+      }
       $('download-token').value=secret;$('download-unlock').disabled=!h['X-Drop-Unlock'];$('download-unlock').value=h['X-Drop-Unlock']||'';show($('download-form'),!state.collection||state.files.length>0);
       if(state.collection){
         show($('collection-controls'));show($('collection-empty'),state.files.length===0);show($('close-collection'),state.accepting);
@@ -250,6 +330,7 @@ if($('inbox-view')){
       if(state.files?.length>1){
         $('download-choice').disabled=false;$('download-choice').value='all';$('download-button').textContent='Download all (ZIP)';show($('shared-files'));
         for(const f of state.files){
+          if(state.oneTime){$('shared-files').append(row('↧',f.name,size(f.bytes)));continue;}
           const form=mk('form','file-download');form.method='POST';form.action='/api/public/download';
           for(const [name,value] of [['token',secret],['file',f.id],...(h['X-Drop-Unlock']?[['unlock',h['X-Drop-Unlock']]]:[])]){const field=mk('input');field.type='hidden';field.name=name;field.value=value;form.append(field);}
           const button=mk('button','','Download');button.type='submit';button.setAttribute('aria-label',`Download ${f.name}`);form.append(button);
@@ -272,9 +353,20 @@ if($('inbox-view')){
     }
   }
   try{
-    if(!/^[A-Za-z0-9_-]{43}$/.test(secret))throw new Error('The link is incomplete.');
+    if(!/^[A-Za-z0-9_-]{43}$/.test(secret)||extraParts.length||(kind!=='share'&&encryptionKey!==undefined))throw new Error('The link is incomplete.');
     if(kind==='receipt'){
       await renderReceipt();
+      async function controlTransfer(actionName){
+        const prompt=actionName==='delete'?'Permanently delete the files in this transfer and revoke its link?':'Revoke this link? Future downloads will be blocked.';
+        if(!confirm(prompt))return;
+        $('revoke-transfer').disabled=$('delete-transfer').disabled=$('refresh-receipt').disabled=true;
+        try{
+          await api('/api/public/receipt/control',{method:'POST',headers:{...h,'Content-Type':'application/json'},body:JSON.stringify({action:actionName})});
+          await renderReceipt();$('control-status').textContent=actionName==='delete'?'Transfer deleted.':'Link revoked.';
+        }catch(e){$('control-status').textContent=e.message;}
+        finally{$('revoke-transfer').disabled=$('delete-transfer').disabled=$('refresh-receipt').disabled=false;}
+      }
+      $('revoke-transfer').onclick=()=>controlTransfer('revoke');$('delete-transfer').onclick=()=>controlTransfer('delete');
       $('refresh-receipt').addEventListener('click',async()=>{
         $('refresh-receipt').disabled=true;try{await renderReceipt();}catch(e){show($('receipt-content'),false);loadingError(e);}finally{$('refresh-receipt').disabled=false;}
       });
@@ -289,7 +381,7 @@ if($('inbox-view')){
           h['X-Drop-Unlock']=r.unlock;$('unlock-password').value='';
           await renderRecipient();$('public-title').setAttribute('tabindex','-1');$('public-title').focus();
         }catch(e){
-          if(e.status===404){show($('unlock-form'),false);show($('public-content'),false);loadingError(e);}
+          if(e.status===404||e.status===410||!e.status){show($('unlock-form'),false);show($('public-content'),false);loadingError(e);}
           else{show($('public-content'),false);show($('unlock-form'));$('unlock-error').textContent=e.message;}
         }finally{$('unlock-submit').disabled=false;}
       });
@@ -309,17 +401,17 @@ if($('inbox-view')){
     for(const f of state.files){const d=mk('a','button','Download');d.href=`/api/file/${f.id}`;const s=action('Share',()=>openGrant('share',f));s.disabled=!state.publicEnabled;const del=action('Delete',()=>perform(async()=>{if(!confirm(`Delete “${f.name}”? It will no longer be downloadable.`))return;await write(`/api/file/${f.id}`,'DELETE');await refresh();notice('File deleted.');}),'subtle danger');files.append(row('↧',f.name,`${size(f.bytes)} · ${f.source?.startsWith('inbox:')?'Public transfer':f.source==='inbox'?'Public inbox':f.source?'Received':'Uploaded'} · until ${date(f.expires)}`,[d,s,del]));}
     const grants=$('grant-list');grants.replaceChildren();
     if(!state.grants.length)grants.append(mk('p','empty','No links yet.'));
-    for(const g of state.grants){let meta=`${g.kind==='share'?'Download':'Upload request'} · ${g.revoked?'Revoked':`until ${date(g.expires)}`}`;if(g.kind==='request')meta+=` · ${g.used_files}/${g.max_files} files · ${size(g.used_bytes)}/${size(g.max_bytes)}`;const buttons=[];if(!g.revoked)buttons.push(action('Revoke',()=>perform(async()=>{if(!confirm('Revoke this link?'))return;await write(`/api/grant/${g.id}`,'DELETE');await refresh();notice('Link revoked.');}),'subtle danger'));grants.append(row(g.kind==='share'?'↗':'↑',g.label,meta,buttons));}
+    for(const g of state.grants){let meta=`${g.kind==='share'?'Download':'Upload request'} · ${g.revoked?'Revoked':g.consumed?'Used':`until ${date(g.expires)}`}`;if(g.kind==='request')meta+=` · ${g.used_files}/${g.max_files} files · ${size(g.used_bytes)}/${size(g.max_bytes)}`;const buttons=[];if(!g.revoked)buttons.push(action('Revoke',()=>perform(async()=>{if(!confirm('Revoke this link?'))return;await write(`/api/grant/${g.id}`,'DELETE');await refresh();notice('Link revoked.');}),'subtle danger'));grants.append(row(g.kind==='share'?'↗':'↑',g.label,meta,buttons));}
   }
   async function refresh(){state=await api('/api/dashboard');render();}
   $('login-form').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const b=await api('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('password').value})});csrf=b.csrf;$('password').value='';await refresh();loggedIn();}catch(err){notice(err.message,true);}finally{button.disabled=false;}});
   $('logout').addEventListener('click',()=>perform(async()=>{await write('/api/logout');loggedOut();}));$('refresh').addEventListener('click',()=>perform(refresh));
   uploadQueue({list:$('upload-list'),input:$('files-input'),zone:$('drop-zone'),endpoint:'/api/upload',headers:()=>({'X-CSRF-Token':csrf,'X-Retention-Hours':$('retention').value}),canUpload:file=>state&&file.size>state.maxFile?'File too large.':null,after:()=>perform(refresh)});
-  function openGrant(kind,file){grantKind=kind;grantFile=file?.id||'';$('protect-grant').checked=false;$('grant-password').value='';show($('admin-protection'),kind==='share');show($('grant-password-field'),false);$('grant-password').required=false;show($('admin-receipt'),false);$('admin-receipt-status').textContent='';$('admin-receipt-url').value='';$('open-admin-receipt').href='#';$('grant-title').textContent=kind==='request'?'Request files':'Share file';$('file-context').textContent=file?.name||'';show($('file-context'),kind==='share');show($('request-fields'),kind==='request');$('request-label').required=kind==='request';for(const id of ['request-label','max-files','max-mib'])$(id).disabled=kind!=='request';$('max-mib').max=Math.floor(state.limit/1048576);$('max-mib').value=Math.min(200,Number($('max-mib').max));$('grant-desc').textContent=kind==='request'?'Recipients can only upload files. Received files stay in private storage for 7 days.':'Recipients can only download this file. The link expires no later than the file.';show($('grant-form'));show($('link-result'),false);$('copy-status').textContent='';$('grant-dialog').showModal();}
+  function openGrant(kind,file){grantKind=kind;grantFile=file?.id||'';$('protect-grant').checked=false;$('one-time-grant').checked=false;$('grant-password').value='';show($('admin-protection'),kind==='share');show($('grant-password-field'),false);$('grant-password').required=false;show($('admin-receipt'),false);$('admin-receipt-status').textContent='';$('admin-receipt-url').value='';$('open-admin-receipt').href='#';$('grant-title').textContent=kind==='request'?'Request files':'Share file';$('file-context').textContent=file?.name||'';show($('file-context'),kind==='share');show($('request-fields'),kind==='request');$('request-label').required=kind==='request';for(const id of ['request-label','max-files','max-mib'])$(id).disabled=kind!=='request';$('max-mib').max=Math.floor(state.limit/1048576);$('max-mib').value=Math.min(200,Number($('max-mib').max));$('grant-desc').textContent=kind==='request'?'Recipients can only upload files. Received files stay in private storage for 7 days.':'Recipients can only download this file. The link expires no later than the file.';show($('grant-form'));show($('link-result'),false);$('copy-status').textContent='';$('grant-dialog').showModal();}
   $('new-request').addEventListener('click',()=>openGrant('request'));$('close-dialog').addEventListener('click',()=>$('grant-dialog').close());$('finish-link').addEventListener('click',()=>$('grant-dialog').close());
   $('protect-grant').addEventListener('change',()=>{const enabled=$('protect-grant').checked;show($('grant-password-field'),enabled);$('grant-password').required=enabled;if(enabled)$('grant-password').focus();else $('grant-password').value='';});
   $('copy-admin-receipt').addEventListener('click',()=>copyValue($('admin-receipt-url'),$('admin-receipt-status')));
-  $('grant-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;try{const payload={kind:grantKind,hours:Number($('grant-hours').value)};if(grantKind==='share'){payload.fileId=grantFile;if($('protect-grant').checked)payload.password=$('grant-password').value;}else Object.assign(payload,{label:$('request-label').value,maxFiles:Number($('max-files').value),maxBytes:Number($('max-mib').value)*1048576});const result=await write('/api/grants','POST',payload);$('result-url').value=result.link;$('grant-password').value='';if(result.receiptLink){$('admin-receipt-url').value=result.receiptLink;$('open-admin-receipt').href=result.receiptLink;show($('admin-receipt'));}show($('grant-form'),false);show($('link-result'));await refresh();}catch(err){notice(err.message,true);}finally{e.submitter.disabled=false;}});
+  $('grant-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;try{const payload={kind:grantKind,hours:Number($('grant-hours').value)};if(grantKind==='share'){payload.fileId=grantFile;payload.oneTime=$('one-time-grant').checked;if($('protect-grant').checked)payload.password=$('grant-password').value;}else Object.assign(payload,{label:$('request-label').value,maxFiles:Number($('max-files').value),maxBytes:Number($('max-mib').value)*1048576});const result=await write('/api/grants','POST',payload);$('result-url').value=result.link;$('grant-password').value='';if(result.receiptLink){$('admin-receipt-url').value=result.receiptLink;$('open-admin-receipt').href=result.receiptLink;show($('admin-receipt'));}show($('grant-form'),false);show($('link-result'));await refresh();}catch(err){notice(err.message,true);}finally{e.submitter.disabled=false;}});
   $('copy-link').addEventListener('click',()=>copyValue($('result-url'),$('copy-status')));
   try{const r=await api('/api/session');csrf=r.csrf;await refresh();loggedIn();}catch(e){loggedOut();if(e.status!==401)notice(e.message,true);}
 }
