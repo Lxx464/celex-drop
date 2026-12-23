@@ -406,6 +406,19 @@ async function downloadZip(res,files,receiptId=null) {
 const staticFiles=new Map([['/static/vendor/qrcode.mjs',['vendor/qrcode.mjs','text/javascript; charset=utf-8']],['/static/vendor/qrcode-LICENSE.txt',['vendor/qrcode-LICENSE.txt','text/plain; charset=utf-8']],['/static/encryption.mjs',['encryption.mjs','text/javascript; charset=utf-8']],['/static/app.js',['app.js','text/javascript; charset=utf-8']],['/static/style.css',['style.css','text/css; charset=utf-8']],['/static/icon.svg',['icon.svg','image/svg+xml']],
   ...['inter-brand-regular.woff2','inter-brand-bold.woff2','martian-mono-875.woff2'].map(name=>[`/static/fonts/${name}`,[`fonts/${name}`,'font/woff2']]),
   ...['OFL-inter.txt','OFL-martian-mono.txt'].map(name=>[`/static/fonts/${name}`,[`fonts/${name}`,'text/plain; charset=utf-8']])]);
+// Optional operator pages: HTML fragments kept outside the repository, read once at startup.
+const legalDir=path.resolve(env.LEGAL_DIR||path.join(dataDir,'legal'));
+const legalPages=new Map();
+for(const [route,name,label] of [['/imprint','imprint.html','Impressum'],['/privacy','privacy.html','Privacy']]) {
+  try{legalPages.set(route,{label,content:readFileSync(path.join(legalDir,name),'utf8')});}
+  catch(e){if(e.code!=='ENOENT')console.error(`Legal page ${name} could not be read:`,e.code||e.name);}
+}
+// New tabs keep unsaved links and selected files on the current page.
+const legalFooter=legalPages.size?`<footer class="site-footer"><nav aria-label="Legal">${[...legalPages].map(([route,{label}])=>`<a href="${route}" target="_blank" rel="noopener">${label}</a>`).join('')}</nav></footer>\n`:'';
+const pageTemplate=(name)=>readFileSync(path.join(root,'public',name),'utf8').replace('</body>',()=>legalFooter+'</body>');
+const pages=new Map(['index.html','inbox.html','public.html'].map(name=>[name,pageTemplate(name)]));
+for(const [route,{label,content}] of legalPages) pages.set(route,pageTemplate('legal.html').replace('<!-- title -->',()=>label).replace('<!-- content -->',()=>content));
+function pageResponse(res,name) { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(pages.get(name)); }
 function staticResponse(res,name,type) { res.writeHead(200,{'Content-Type':type});createReadStream(path.join(root,'public',name)).on('error',()=>res.destroy()).pipe(res); }
 const server=http.createServer(async(req,res)=>{
   security(res);
@@ -414,8 +427,11 @@ const server=http.createServer(async(req,res)=>{
     if(!req.url.startsWith('/')||req.url.startsWith('//')) fail(400,'Invalid request.');
     const url=new URL(req.url,'http://localhost'); let p=url.pathname; const method=req.method;
     if(method==='GET'&&p==='/health') return json(res,200,{ok:true});
-    if(method==='GET'&&staticFiles.has(p)) { if(req.headers.host!==APP.host&&req.headers.host!==PUBLIC?.host&&req.headers.host!==INBOX?.host) fail(404,'Not found.'); return staticResponse(res,...staticFiles.get(p)); }
-    if(method==='GET'&&p==='/'&&INBOX&&req.headers.host===INBOX.host) return staticResponse(res,'inbox.html','text/html; charset=utf-8');
+    if(method==='GET'&&(staticFiles.has(p)||legalPages.has(p))) {
+      if(req.headers.host!==APP.host&&req.headers.host!==PUBLIC?.host&&req.headers.host!==INBOX?.host) fail(404,'Not found.');
+      return legalPages.has(p)?pageResponse(res,p):staticResponse(res,...staticFiles.get(p));
+    }
+    if(method==='GET'&&p==='/'&&INBOX&&req.headers.host===INBOX.host) return pageResponse(res,'inbox.html');
     const adminTransfer=p.startsWith('/api/admin/transfer')||p==='/api/admin/request';
     if(adminTransfer){matchHost(req,APP);adminWrite(req);p=p.replace('/api/admin/','/api/inbox/');}
     if(p==='/api/inbox'||p.startsWith('/api/inbox/')) {
@@ -501,7 +517,7 @@ const server=http.createServer(async(req,res)=>{
       if(method==='GET'&&(p==='/share'||p==='/receive'||p==='/receipt')) {
         // Same-origin form POST downloads need a non-opaque Origin. Fragments are not sent as referrers.
         if(p==='/share') res.setHeader('Referrer-Policy','same-origin');
-        return staticResponse(res,'public.html','text/html; charset=utf-8');
+        return pageResponse(res,'public.html');
       }
       // Token authorization is independent from admin cookies. No CORS is offered.
       if(method==='GET'&&p==='/api/public/receipt'){
@@ -590,7 +606,7 @@ const server=http.createServer(async(req,res)=>{
       fail(404,'Not found.');
     }
     matchHost(req,APP);
-    if(method==='GET'&&(p==='/'||p==='/admin')) return staticResponse(res,'index.html','text/html; charset=utf-8');
+    if(method==='GET'&&(p==='/'||p==='/admin')) return pageResponse(res,'index.html');
     if(method==='POST'&&p==='/api/login') {
       sameOrigin(req,APP);throttle('login',15,60000);
       const b=await bodyJson(req);const password=typeof b.password==='string'?b.password:'';

@@ -429,3 +429,24 @@ test('single-use interrupted streams release their claim; interrupted process cl
     assert.equal((await fetch(b+'/api/public/share',{headers:{Authorization:'Bearer '+uncertain.share}})).status,410);
   }finally{await stop(local);}
 });
+test('legal pages and footer appear only with operator files and only on known hosts',async()=>{
+  for(const p of ['/imprint','/privacy'])assert.equal((await req(p)).status,404);
+  assert.doesNotMatch(await (await req('/share')).text(),/site-footer/);
+  const legal=mkdtempSync(path.join(tmpdir(),'celex-legal-'));
+  writeFileSync(path.join(legal,'imprint.html'),'<section lang="de"><h1>Impressum</h1><p>$& Example GmbH</p></section>');
+  let local;
+  try{
+    local=await start(true,1,true,{LEGAL_DIR:legal});
+    for(const p of ['/','/admin','/share','/receive','/receipt','/imprint']){
+      const html=await (await fetch(local.base+p)).text();
+      assert.match(html,/<a href="\/imprint" target="_blank" rel="noopener">Impressum<\/a>/,p);
+      assert.doesNotMatch(html,/href="\/privacy"/,p);
+    }
+    const page=await fetch(local.base+'/imprint');
+    assert.match(page.headers.get('content-type'),/^text\/html/);assert.match(page.headers.get('content-security-policy'),/script-src 'self'/);
+    const html=await page.text();assert.ok(html.includes('<p>$& Example GmbH</p>'));assert.doesNotMatch(html,/<!-- /);
+    assert.equal((await fetch(local.base+'/privacy')).status,404);
+    const status=await new Promise((resolve,reject)=>http.get(local.base+'/imprint',{headers:{Host:'other.example'}},r=>{r.resume();resolve(r.statusCode);}).on('error',reject));
+    assert.equal(status,404);
+  }finally{if(local)await stop(local);rmSync(legal,{recursive:true,force:true});}
+});

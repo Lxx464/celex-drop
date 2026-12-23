@@ -66,6 +66,7 @@ Celex Drop now runs at <http://127.0.0.1:8787>, reachable only from the server i
 ## Documentation
 
 - [Operations](docs/operations.md): public access, reverse proxy, settings, updates, backups
+- [Imprint and privacy pages](docs/legal-pages.md): optional legal pages for public use
 - [How it works](docs/how-it-works.md): transfers, receipts, one-time links, requests, encryption
 - [Security](SECURITY.md): threat model and reporting
 - [Contributing](CONTRIBUTING.md): development and tests

@@ -162,6 +162,19 @@ dialog::backdrop { background: #000b; }
 #collection-empty { background: var(--sunken); border-radius: var(--r-md); padding: var(--space-4); }
 #public-upload { display: grid; gap: var(--space-4); }
 .file-download { margin: 0; }
+/* Optional operator pages: imprint and privacy notice. */
+body:has(.site-footer) { display: flex; flex-direction: column; }
+.site-footer { margin-top: auto; padding: var(--space-2) max(var(--page-gutter), calc((100% - 1040px) / 2)); border-top: 1px solid var(--line); }
+.site-footer nav { flex-wrap: wrap; column-gap: var(--space-6); }
+.site-footer a { display: inline-flex; align-items: center; min-height: 44px; font-size: 13px; color: var(--muted); text-decoration: none; }
+.site-footer a:hover { color: var(--text); text-decoration: underline; }
+.legal section + section { margin-top: var(--space-12); padding-top: var(--space-12); border-top: 1px solid var(--line); }
+.legal h1 { margin-bottom: var(--space-4); hyphens: auto; }
+.legal h2 { margin: var(--space-8) 0 var(--space-2); font-size: 18px; }
+.legal p, .legal ul { margin: 0 0 var(--space-3); color: var(--secondary); overflow-wrap: anywhere; }
+.legal ul { padding-left: var(--space-5); }
+.legal li + li { margin-top: var(--space-2); }
+.legal a { color: var(--text); text-underline-offset: 3px; }
 @media (prefers-color-scheme: light) {
   :root { color-scheme: light; --bg: var(--brand-paper); --surface: #FFFFFF; --raised: #EDECE6; --sunken: #F5F4EF; --line: #D8D7D1; --line-hard: #A8A79F; --hover: #E9E8E2; --text: var(--brand-ink); --muted: #62625B; --secondary: #4F4F48; --accent-hover: #CBE61D; --active-text: var(--brand-ink); --focus: #205E99; --danger: #A12835; }
   .primary, .mode-switch button[aria-pressed=true] { border-color: var(--brand-ink); }

@@ -31,11 +31,13 @@ With both enabled, the home page is the public transfer page and has no link to 
 
 Anonymous uploads carry an abuse risk that the built-in limits reduce but cannot remove. Set `PUBLIC_INBOX_ENABLED=0` to stop them. Existing links and administrator-created requests keep working until you also set `PUBLIC_LINKS_ENABLED=0`.
 
+If you run the service publicly, you can add an [imprint and privacy page](legal-pages.md).
+
 ### Reverse proxy checklist
 
 - Forward to `127.0.0.1:8787` and preserve the original `Host` header. If the proxy runs in its own container, use a shared private network, because `127.0.0.1` there is not the host.
 - Use valid certificates. The origins must match the browser address exactly, without a trailing slash.
-- On a separate public host, allow only `/`, `/share`, `/receive`, `/receipt`, `/static/`, `/api/public/` and `/api/inbox` with its subroutes.
+- On a separate public host, allow only `/`, `/share`, `/receive`, `/receipt`, `/imprint`, `/privacy`, `/static/`, `/api/public/` and `/api/inbox` with its subroutes.
 - Set request size limits to match `MAX_FILE_BYTES`, plus timeouts, rate limits and connection limits. Stream uploads instead of buffering them.
 - Never log request bodies, authorization headers or link tokens.
 - Before going public, test that the admin API rejects unauthenticated requests, and test file limits, uploads, downloads and revocation.
