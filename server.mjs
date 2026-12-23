@@ -636,12 +636,14 @@ const server=http.createServer(async(req,res)=>{
     if(method==='POST'&&p==='/api/logout') {const a=adminWrite(req);sessions.delete(a.key);setCookie(res,'',0);return json(res,200,{ok:true});}
     if(method==='POST'&&p==='/api/upload') {adminWrite(req);return json(res,201,await upload(req));}
     if(method==='DELETE'&&p.startsWith('/api/file/')) {adminWrite(req);const f=getFile(p.slice('/api/file/'.length));if(!f)fail(404,'File unavailable.');removeFile(f.id);return json(res,200,{ok:true});}
-    if(method==='POST'&&(p==='/api/report'||p==='/api/report/remove')) {
+    if(method==='POST'&&['/api/report','/api/report/block','/api/report/remove'].includes(p)) {
       adminWrite(req);const secret=(await bodyJson(req)).token,found=reportedTransfer(secret);
       if(p==='/api/report')return json(res,200,found.view);
       for(const id of found.ids)db.prepare('UPDATE grants SET revoked=1 WHERE id=?').run(id);
-      for(const {id} of found.files)removeFile(id);
-      if(found.files.length)for(const id of found.ids)db.prepare('UPDATE transfer_options SET deleted=1 WHERE grant_id=?').run(id);
+      if(p==='/api/report/remove'&&found.files.length){
+        for(const {id} of found.files)removeFile(id);
+        for(const id of found.ids)db.prepare('UPDATE transfer_options SET deleted=1 WHERE grant_id=?').run(id);
+      }
       return json(res,200,reportedTransfer(secret).view);
     }
     if(method==='POST'&&p==='/api/grants') {adminWrite(req);fail(410,'Create an encrypted transfer or request instead.');}

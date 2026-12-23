@@ -35,7 +35,7 @@ If you run the service publicly, you can add an [imprint and privacy page](legal
 
 ### Handle an abuse report
 
-Open `/admin`, paste the reported link under **Reported link** and choose **Find transfer**. It accepts share, upload, collection and receipt links. You see the size, the creation time and whether the link still works, and **Block and delete** revokes the transfer and deletes its files. An original in private storage stays.
+Open `/admin`, paste the reported link under **Reported link** and choose **Find transfer**. It accepts share, upload, collection and receipt links. You see the size, the creation time and whether the link still works, **Block** stops access and keeps the files until they expire, for example while the police need them. **Block and delete** also deletes the files at once. An original in private storage stays.
 
 The browser sends only the lookup part of the link. If you need to see the content, open the full link yourself. A transfer can be found until seven days after it expires. For the legal side, such as confirming the report and explaining your decision, check the rules that apply to you.
 

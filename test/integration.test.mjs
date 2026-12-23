@@ -465,6 +465,8 @@ test('a reported link leads the administrator to its transfer, blocks it and del
       assert.equal(v.kind,'share');assert.equal(v.files,1);assert.equal(v.revoked,false);
     }
     assert.equal((await c.get('/api/public/share',drop.share)).status,200);
+    const blocked=await (await find(drop.share,'/api/report/block')).json();
+    assert.equal(blocked.revoked,true);assert.equal(blocked.files,1);assert.notEqual((await c.download(drop.share)).status,200);
     const removed=await (await find(drop.share,'/api/report/remove')).json();
     assert.equal(removed.revoked,true);assert.equal(removed.files,0);
     assert.notEqual((await c.get('/api/public/share',drop.share)).status,200);assert.notEqual((await c.download(drop.share)).status,200);
