@@ -6,7 +6,7 @@
 
 Built for a small Linux server or NAS with Node.js, SQLite and plain HTML/CSS/JavaScript. No third-party runtime npm dependencies, external database, cloud API or build step for the frontend.
 
-**Current version: 0.6.0 (early release).** Public sharing is opt-in. The application is not independently security-audited.
+**Current version: 0.7.0 (early release).** Public sharing is opt-in. The application is not independently security-audited.
 
 ## Features
 
