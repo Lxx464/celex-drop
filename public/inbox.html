@@ -19,12 +19,14 @@
           <p class="muted" id="inbox-desc">Upload your files and share one download link.</p>
         </div>
         <div id="drop-modes" class="mode-switch hidden" role="group" aria-label="Transfer mode">
-          <button type="button" id="mode-send" aria-pressed="true">Send</button>
+          <button type="button" id="mode-send" aria-pressed="true">Files</button>
+          <button type="button" id="mode-text" aria-pressed="false">Text</button>
           <button type="button" id="mode-request" aria-pressed="false">Request</button>
         </div>
       </div>
       <div id="share-mode">
         <div id="transfer-compose" class="panel transfer-panel">
+          <div id="file-compose" class="file-compose">
           <div id="inbox-drop" class="drop-zone">
             <label class="button primary">Choose files<input id="inbox-files" type="file" multiple class="visually-hidden" disabled></label>
             <span class="muted small">or drop them here</span>
@@ -35,10 +37,34 @@
             <div class="section-head"><h2 id="selected-summary">Files</h2><button id="clear-files" type="button" class="subtle">Clear</button></div>
             <div id="selected-list" class="file-list"></div>
           </div>
+          </div>
+          <div id="text-compose" class="field hidden">
+            <label for="text-input">Text</label>
+            <textarea id="text-input" rows="8" maxlength="65536" placeholder="Paste text, a link or a code snippet…" aria-describedby="text-size"></textarea>
+            <p class="muted small limit-text" id="text-size"></p>
+          </div>
           <div class="transfer-settings hidden" id="transfer-settings">
             <div class="settings-row">
               <label for="transfer-hours">Link expires after</label>
               <select id="transfer-hours"><option value="1">1 hour</option><option value="6">6 hours</option><option value="24" selected>24 hours</option></select>
+            </div>
+            <div class="protection-setting">
+              <label class="check-label"><input type="checkbox" id="protect-transfer" aria-controls="transfer-password-field">Password protection</label>
+              <div id="transfer-password-field" class="field hidden">
+                <label for="transfer-password">Transfer password</label>
+                <input type="password" id="transfer-password" autocomplete="new-password" maxlength="256" aria-describedby="transfer-password-help">
+                <p id="transfer-password-help" class="small muted">8–128 characters. Share the password separately.</p>
+              </div>
+            </div>
+            <div class="transfer-options">
+              <div class="protection-setting">
+                <label class="check-label"><input type="checkbox" id="one-time-transfer" aria-describedby="one-time-help">One-Time Drop</label>
+                <p id="one-time-help" class="muted small option-help hidden">The link stops working after one completed download or text retrieval.</p>
+              </div>
+              <div class="protection-setting">
+                <label class="check-label"><input type="checkbox" id="encrypt-transfer" aria-describedby="encrypt-help">Encrypted Drop</label>
+                <p id="encrypt-help" class="muted small option-help hidden"></p>
+              </div>
             </div>
             <button id="start-transfer" class="primary" type="button" disabled>Create link</button>
           </div>
@@ -51,14 +77,21 @@
           </div>
           <p id="transfer-partial" class="error-text small hidden"></p>
           <div class="link-section">
-            <label for="transfer-url">Download link</label>
+            <label for="transfer-url">Share link</label>
             <div class="link-field"><input id="transfer-url" type="text" readonly spellcheck="false"><button id="copy-transfer" class="primary" type="button">Copy link</button></div>
             <p id="transfer-copy-status" role="status" class="small muted copy-status"></p>
             <button id="show-transfer-qr" type="button" aria-controls="transfer-qr" aria-expanded="false">Show QR code</button>
-            <div id="transfer-qr" class="qr-panel hidden"><canvas aria-label="Download link QR code" role="img"></canvas><p class="muted small">Scan with another device to open the download link.</p></div>
-            <p class="muted small link-help">Anyone with this link can download the files until it expires. Copy it now; it won't be shown again.</p>
+            <div id="transfer-qr" class="qr-panel hidden"><canvas aria-label="Share link QR code" role="img"></canvas><p class="muted small">Scan with another device to open the share link.</p></div>
+            <p class="muted small link-help" id="transfer-help">Anyone with this link can download the files until it expires. Copy it now; it won't be shown again.</p>
           </div>
           <div id="transfer-success-list" class="file-list"></div>
+          <div id="receipt-section" class="link-section private-link hidden">
+            <label for="receipt-url">Transfer receipt — keep for yourself</label>
+            <div class="link-field"><input readonly id="receipt-url" spellcheck="false"><button id="copy-receipt" type="button">Copy link</button></div>
+            <p id="receipt-copy-status" class="small muted copy-status" role="status"></p>
+            <p class="muted small link-help">Check downloads or revoke and delete this transfer. Keep this private control link to yourself.</p>
+            <a id="open-receipt" href="#" target="_blank" rel="noopener noreferrer" class="button">View receipt</a>
+          </div>
           <div class="result-actions"><button id="new-transfer" type="button">Send more files</button></div>
         </section>
       </div>

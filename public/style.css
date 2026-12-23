@@ -56,14 +56,33 @@ h2 { font-size: 16px; font-weight: 700; line-height: 1.35; letter-spacing: -.02e
 .danger:hover { color: var(--danger); border-color: var(--danger); }
 button:disabled, .button:has(input:disabled) { opacity: .48; cursor: not-allowed; }
 .primary:disabled, .button.primary:has(input:disabled) { opacity: 1; background: var(--raised); border-color: var(--line-hard); color: var(--muted); }
-button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, .button:focus-within { outline: 2px solid var(--focus); outline-offset: 3px; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, .button:focus-within { outline: 2px solid var(--focus); outline-offset: 3px; }
 .settings-row, .section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; }
 .settings-row label { margin: 0; color: var(--secondary); }
 .settings-row select { width: auto; max-width: 60%; }
 label { font-size: 14px; display: block; font-weight: 700; margin: 0; }
 .field { display: grid; gap: var(--space-2); min-width: 0; }
-input, select { background: var(--sunken); color: var(--text); border: 1px solid var(--line-hard); border-radius: var(--r-md); padding: 8px var(--space-3); min-height: 44px; font: inherit; min-width: 0; }
-input:not([type=file]), form select { width: 100%; }
+input, textarea, select { background: var(--sunken); color: var(--text); border: 1px solid var(--line-hard); border-radius: var(--r-md); padding: 8px var(--space-3); min-height: 44px; font: inherit; min-width: 0; }
+input:not([type=file]):not([type=checkbox]), textarea, form select { width: 100%; }
+select {
+  appearance: none;
+  padding-right: 40px;
+  background-image: linear-gradient(45deg, transparent 38%, var(--secondary) 38% 62%, transparent 62%), linear-gradient(135deg, transparent 38%, var(--secondary) 38% 62%, transparent 62%);
+  background-position: right 21px center, right 15px center;
+  background-size: 6px 6px;
+  background-repeat: no-repeat;
+}
+textarea { resize: vertical; font: 400 14px/1.6 var(--font-mono); min-height: 160px; }
+.check-label { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; cursor: pointer; font-weight: 400; }
+.check-label input[type=checkbox] { width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0; accent-color: var(--accent); flex: 0 0 auto; }
+.protection-setting { display: grid; gap: var(--space-2); min-width: 0; }
+.file-compose { display: grid; gap: var(--space-4); min-width: 0; }
+.unlock-form, .receipt-content { display: grid; gap: var(--space-4); }
+.receipt-stats { display: grid; gap: var(--space-3); }
+.receipt-stat { display: grid; gap: var(--space-2); padding: var(--space-4); background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-md); }
+#text-result .primary { width: 100%; }
+#text-result textarea { min-height: 140px; }
+#receipt-section > .button { justify-self: start; }
 #login-form, #grant-form, #link-result { display: grid; gap: var(--space-4); }
 form .primary { width: 100%; }
 .file-list { min-width: 0; }
@@ -158,14 +177,14 @@ dialog::backdrop { background: #000b; }
   .top-grid { grid-template-columns: 1fr; }
   .auth-panel { margin-top: var(--space-4); }
   .hero h1, .public-main h1 { font-size: 32px; }
-  input:not([readonly]):not([type=file]), select { font-size: 16px; }
+  input:not([readonly]):not([type=file]), textarea, select { font-size: 16px; }
   .list-panel .list-row { grid-template-columns: 32px minmax(0,1fr); align-items: start; }
   .list-panel .actions { grid-column: 2; justify-content: flex-start; }
 }
 @media (max-width: 520px) {
   .page-heading { flex-direction: column; gap: var(--space-4); margin-bottom: var(--space-4); }
   .mode-switch { width: 100%; }
-  .mode-switch button { flex: 1; }
+  .mode-switch button { flex: 1; padding-inline: var(--space-3); }
   .public-main .drop-zone { min-height: 192px; padding: var(--space-4); }
   .public-main h1 { font-size: 30px; }
   .result-panel, #public-content { gap: var(--space-5); }
@@ -184,3 +203,15 @@ dialog::backdrop { background: #000b; }
 }
 @media (prefers-reduced-motion: no-preference) { .primary:active:not(:disabled) { transform: scale(.98); } }
 @media (prefers-reduced-motion: reduce) { .button, button, nav .subtle { transition: none; } }
+
+#public-content:has(#text-result:not(.hidden)) #download-button { width: 100%; }
+
+.transfer-options { display: grid; gap: 0; min-width: 0; }
+.transfer-options .protection-setting { gap: 0; }
+.option-help { padding-left: 30px; padding-bottom: var(--space-2); }
+.receipt-control { display: grid; gap: var(--space-3); padding-top: var(--space-5); border-top: 1px solid var(--line); }
+.receipt-control h2 { font-size: 18px; }
+.control-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.control-actions button { flex: 1 1 140px; }
+#retrieve-panel { gap: var(--space-3); }
+#retrieve-transfer, #save-local { width: 100%; }

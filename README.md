@@ -6,13 +6,19 @@
 
 Built for a small Linux server or NAS with Node.js, SQLite and plain HTML/CSS/JavaScript. No third-party runtime npm dependencies, external database, cloud API or build step for the frontend.
 
-**Current version: 0.4.1 (early release).** Public sharing is opt-in. The application is not independently security-audited.
+**Current version: 0.6.0 (early release).** Public sharing is opt-in. The application is not independently security-audited.
 
 ## Features
 
 - Multi-file transfers with one shareable download link
 - QR codes for opening transfer links on another device (generated locally)
 - Instant paste: add text, images and files from the clipboard before sharing
+- Transfer Receipt: a private status link with completed downloads, last activity and text views
+- Text Drop: share up to 64 KiB of plain text, with direct copy/download
+- Protected Drop: optional password protection for file and text links
+- One-Time Drop: one completed payload retrieval, with atomic admission
+- Transfer Control: revoke a link or delete a public transfer using its private receipt
+- Encrypted Drop: authenticated client-side encryption for file contents, filenames and text
 - Request Drop: generate a sender-only upload link and a separate private collection link
 - Files available for 1, 6 or 24 hours; automatic expiry and cleanup
 - Individual downloads or a streamed ZIP archive (no second disk copy)
@@ -64,7 +70,31 @@ PUBLIC_INBOX_ENABLED=1
 
 Then run `docker compose up -d --force-recreate`. The home page becomes the public transfer composer with no management link. Administrators can navigate directly to `/admin`, which retains password authentication. Prefer a separate private admin hostname or additional proxy access controls. If only `PUBLIC_LINKS_ENABLED` is enabled, administrators can create links but visitors cannot create their own transfers. With only `PUBLIC_INBOX_ENABLED` enabled, the home page is a private-delivery inbox instead.
 
-Public users can select up to 20 files, choose an expiry time, and receive a single download link. Files and links from unfinished transfers expire after one hour. Completed transfers cannot be changed by link recipients. The link is displayed once after the transfer is finalized; copy it before leaving.
+Public users can select up to 20 files, choose an expiry time, and receive a single download link. Files and links from unfinished transfers expire after one hour. Completed transfers cannot be changed by link recipients. The share link and a separate private receipt link are displayed after finalization. Save both before leaving.
+
+### Text Drop, Protected Drop and Transfer Receipt
+
+Choose **Text** to share a note, code or other plain text directly. Text is limited to 64 KiB (or a smaller configured file/storage quota) and is shown as literal text, never rendered as HTML. Recipients can copy it or download it as a text file.
+
+Enable **Password protection** for a file or text transfer, using a unique password of 8–128 characters. Send the password separately from the share link. Recipients must unlock the link before seeing file metadata or content. Passwords are salted and hashed using scrypt; unlock attempts are rate limited. Unlock tokens are scoped to one transfer and are valid for at most one hour, or until transfer expiry or service restart. Reloading the recipient page requires unlocking again.
+
+Save the **Transfer receipt** link privately. It shows the count and last time of completed download responses and, for Text Drop, text views. It cannot access the files, password or recipient identity. Counts reflect server responses, not unique people or proof that a file was saved. Existing shares created before version 0.5.0 remain usable but have no receipt. New administrator-created file links also support password protection and receipts. Request Drop remains separate.
+
+### One-Time Drop and Transfer Control
+
+Enable **One-Time Drop** for files or text. Opening the link or unlocking a password does not consume it. A multi-file plaintext transfer must be downloaded as a single ZIP; a text recipient explicitly reveals the text. One completed payload response consumes the link. Concurrent retrievals cannot both claim it. If the connection closes before the response completes, the claim is released; if the server crashes with an outstanding claim, recovery conservatively consumes it because completion is uncertain. This is a server-side single-use link, not DRM or proof that the recipient saved the contents. A recipient can retain or copy any received content.
+
+New receipts are private **Transfer Control** capabilities: revoke a link to block future retrievals, or delete the stored files of that public transfer. Revocation does not remove existing copies or interrupt already-started downloads. Deletion unlinks the transfer's stored files, not unrelated uploads or backups. Administrator-created share links can be revoked but the original administrator file cannot be deleted with a receipt. Receipts from 0.5.x remain read-only, because they were originally issued only as status capabilities. One-time retrieval disables the link but retains server data until expiry or explicit deletion.
+
+### Encrypted Drop
+
+Enable **Encrypted Drop** before sharing files or text. The sender's browser creates a fresh random 256-bit AES-GCM key and random 96-bit nonce using Web Crypto. It encrypts the filenames, manifest and content into one authenticated envelope, then uploads only that ciphertext with a generic filename. Multiple files can be decrypted together and saved individually or as a locally generated ZIP. The server sees the ciphertext size, access token, expiry, access activity, and a SHA-256 fingerprint of the random key; it doesn't receive the actual decryption key or original filenames or content. The key is included in the URL fragment alongside the independent share capability and is never sent with API requests. A missing or incorrect key is rejected in the recipient browser before retrieving the envelope.
+
+The full encrypted share link is sensitive: anyone with it (and any optional transfer password) can decrypt the transfer. Losing it means losing the encryption key; there is no recovery. Keep the receipt separate. Encrypting a transfer does not encrypt previously uploaded or administrator-managed files. Encryption can be combined with password protection and One-Time Drop. For single-use encrypted transfers the ciphertext response consumes the link; save the decrypted files or text before closing the page. A failed local decryption or save after the server completes the response cannot restore a single-use link. Its receipt counts ciphertext downloads, not local file saves or text copies.
+
+Encrypted transfers are limited to **32 MiB including the envelope**, or a lower configured upload/storage limit. Text still has a 64 KiB limit. This keeps browser-side whole-envelope authenticated encryption bounded; normal file limits are unchanged. HTTPS and a supported Web Crypto browser are required (loopback is supported for local development). There is no third-party key service, client analytics, or runtime dependency.
+
+**Threat model:** This protects encrypted content stored on the NAS or its backups against access to the stored data alone. It does not protect against a compromised browser, malicious/modified JavaScript served by the host, someone with the complete link, or an endpoint that has already decrypted the data. Encryption does not hide traffic size/timing or remove the need for HTTPS, safe file handling and abuse protection. No independent security audit has been performed.
 
 ### Request Drop and QR codes
 
@@ -76,7 +106,7 @@ Use **Paste** or Ctrl/Cmd+V to add clipboard content to a transfer. Plain text b
 
 - Forward to the configured loopback port (default `127.0.0.1:8787`). Preserve the original Host header. Use a private shared network if the proxy runs in a separate container.
 - Use valid HTTPS certificates. Origins must exactly match the browser origins, with no trailing slash.
-- On a separate public host, allow only `/`, `/share`, `/receive`, `/static/`, `/api/public/` and `/api/inbox` (including its subroutes) as applicable. Keep the administration host restricted.
+- On a separate public host, allow only `/`, `/share`, `/receive`, `/receipt`, `/static/`, `/api/public/` and `/api/inbox` (including its subroutes) as applicable. Keep the administration host restricted.
 - Configure request size limits according to `MAX_FILE_BYTES`, request/read timeouts, rate/connection limits and bandwidth controls. Stream upload requests instead of buffering untrusted files on the proxy. The smallest proxy or app size limit applies.
 - Never log request bodies, authorization headers or share tokens. Test unauthenticated admin API rejection, file limits, uploads, downloads and revocation before exposing the service.
 
@@ -94,16 +124,17 @@ Use **Paste** or Ctrl/Cmd+V to add clipboard content to a transfer. Plain text b
 | Public transfer file count | 20 |
 | Public transfer size | min(public storage quota, 2 GiB) |
 | Public transfer expiry | 1–24 hours |
+| Encrypted transfer size | min(32 MiB, file and transfer limits), including envelope |
 
 Byte limits and the public quota are configurable in `.env`. Public upload attempts are limited to 30/minute globally; new transfers to 15/minute, with at most 10 unfinished transfers, 10 active public requests and 100 active links. These bounds are not a substitute for reverse proxy abuse protection. Empty files are not supported. Admin-created upload requests have separate per-link limits.
 
 ## Security and privacy
 
-Links are bearer capabilities: anyone possessing a valid link can download the corresponding files until expiry or revocation. Tokens are hashed at rest and carried in a URL fragment; only the relevant transfer's files are accessible. Revoking a link cannot recall downloaded copies or interrupt a download already in flight.
+Unprotected links are bearer capabilities, subject to expiry, revocation and any single-use policy. Protected links additionally require a password. Encrypted links also need their client-side key to decrypt the payload. Share, upload and receipt capabilities are separated; protected and policy-controlled link hashes are domain-separated so older releases cannot resolve them. Avoid downgrading with active transfers and back up the data directory before updating. Tokens are hashed at rest and carried in a URL fragment; only the relevant transfer's files are accessible. Revoking a link cannot recall downloaded copies or interrupt a download already in flight.
 
 Uploaded files are stored outside the static web root under random identifiers and served as attachments. The server checks authorization, origin, quotas and file size. Use a dedicated data directory; do not mount other NAS folders into the service.
 
-**There is no integrated malware scanner, sender verification, end-to-end encryption or at-rest encryption.** Treat unknown files as untrusted and scan them before opening. The server operator can access stored files. Do not expose an anonymous upload service unless you accept the associated abuse risk; the limits reduce storage use but cannot prevent all abuse or denial of service. Disable public transfers with `PUBLIC_INBOX_ENABLED=0` and recreate the container. See [SECURITY.md](SECURITY.md) for reporting.
+**There is no integrated malware scanner or sender verification.** Treat unknown files as untrusted and scan them before opening. Ordinary uploads and Protected Drop are not encrypted at rest; only optional Encrypted Drop provides client-side encrypted content, subject to the threat model above. Do not expose an anonymous upload service unless you accept the associated abuse risk; the limits reduce storage use but cannot prevent all abuse or denial of service. Disable public transfers with `PUBLIC_INBOX_ENABLED=0` and recreate the container. See [SECURITY.md](SECURITY.md) for reporting.
 
 ## Deploy updates and maintain data
 
@@ -144,7 +175,7 @@ npx playwright install chromium
 node test/browser-smoke.mjs
 ```
 
-CI runs both suites on pull requests targeting main and pushes to main; superseded runs are cancelled. Tests cover authentication, origin checks, access isolation, transfer completion and expiry, ZIP structure, file and storage quotas, revocation and concurrent upload reservations. The browser test exercises desktop/mobile uploads and download flows. Always verify Docker and proxy behavior on the deployment host.
+CI runs both suites on pull requests targeting main and pushes to main; superseded runs are cancelled. Tests cover authentication, origin checks, access isolation, transfer completion and expiry, ZIP structure, protected metadata/download access, receipt isolation, text limits, file and storage quotas, revocation and concurrent upload reservations. The browser test exercises desktop/mobile uploads and download flows. Always verify Docker and proxy behavior on the deployment host.
 
 A v0.1.1 development benchmark with two simultaneous 200 MiB uploads reached approximately 80 MiB of process RSS; this is historical, not a v0.3.0 production measurement. Reproduce using `test/memory-benchmark.py`.
 
