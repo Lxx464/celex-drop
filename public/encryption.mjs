@@ -93,6 +93,64 @@ export async function decryptDrop(packet,key){
     return {kind:'files',files};
   }catch{contents.fill(0);throw new Error('Invalid decrypted transfer.');}
 }
+// Request Drop: a distinct RSA-OAEP key pair is generated for each request.
+const requestAlgorithm={name:'RSA-OAEP',hash:'SHA-256'};
+const requestMagic=encoder.encode('CD02'),wrappedLength=256,requestOverhead=4+wrappedLength;
+function decodeKeyPart(value,maxLength){
+  if(typeof value!=='string'||value.length>maxLength||!/^[A-Za-z0-9_-]+$/.test(value))throw new Error('Invalid request key.');
+  const raw=Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  if(base64url(raw)!==value)throw new Error('Invalid request key.');
+  return raw;
+}
+async function requestFingerprint(modulus){
+  const n=decodeKeyPart(modulus,342);
+  if(n.length!==256||n[0]<128)throw new Error('Invalid request public key.');
+  return base64url(new Uint8Array(await requireCrypto().digest('SHA-256',n)));
+}
+export async function createRequestKeys(){
+  const subtle=requireCrypto();
+  const pair=await subtle.generateKey({...requestAlgorithm,modulusLength:2048,publicExponent:new Uint8Array([1,0,1])},true,['encrypt','decrypt']);
+  const {n}=await subtle.exportKey('jwk',pair.publicKey);
+  const privateKey=new Uint8Array(await subtle.exportKey('pkcs8',pair.privateKey));
+  try{return {publicKey:n,privateKey:base64url(privateKey),keyCheck:await requestFingerprint(n)};}
+  finally{privateKey.fill(0);}
+}
+export async function requestPublicKey(encoded,expected){
+  if(await requestFingerprint(encoded)!==expected)throw new Error('The request encryption key is missing or incorrect. Use the complete upload link.');
+  return requireCrypto().importKey('jwk',{kty:'RSA',n:encoded,e:'AQAB',alg:'RSA-OAEP-256',ext:true},requestAlgorithm,false,['encrypt']);
+}
+export async function requestPrivateKey(encoded,expected){
+  const subtle=requireCrypto(),raw=decodeKeyPart(encoded,2400);
+  try{
+    const key=await subtle.importKey('pkcs8',raw,requestAlgorithm,true,['decrypt']);
+    const {n,e}=await subtle.exportKey('jwk',key);
+    if(e!=='AQAB'||await requestFingerprint(n)!==expected)throw new Error('The collection encryption key is incorrect.');
+    return await subtle.importKey('pkcs8',raw,requestAlgorithm,false,['decrypt']);
+  }finally{raw.fill(0);}
+}
+export function encryptedRequestSize(file){return requestOverhead+encryptedSize([file],'files');}
+export async function encryptRequestFile(file,publicKey,limit=maxBytes){
+  if(encryptedRequestSize(file)>Math.min(limit,maxBytes))throw new Error('Encrypted file exceeds the size limit.');
+  const plan=await encryptDrop([file],'files',limit-requestOverhead);
+  const raw=fromKey(plan.key);
+  try{
+    const wrapped=await requireCrypto().encrypt({name:'RSA-OAEP'},publicKey,raw);
+    if(wrapped.byteLength!==wrappedLength)throw new Error('Invalid wrapped key.');
+    return new File([requestMagic,wrapped,plan.file],'encrypted-drop.bin',{type:'application/octet-stream'});
+  }finally{raw.fill(0);}
+}
+export async function decryptRequestFile(packet,privateKey){
+  const bytes=new Uint8Array(packet);
+  if(bytes.length<requestOverhead+38||bytes.length>maxBytes||!requestMagic.every((b,i)=>bytes[i]===b))throw new Error('Invalid encrypted request file.');
+  let raw;
+  try{
+    raw=new Uint8Array(await requireCrypto().decrypt({name:'RSA-OAEP'},privateKey,bytes.subarray(4,requestOverhead)));
+    const result=await decryptDrop(bytes.subarray(requestOverhead),base64url(raw));
+    if(result.kind!=='files'||result.files.length!==1)throw new Error('Invalid request file.');
+    return result.files[0];
+  }catch{throw new Error('Could not decrypt this request file.');}
+  finally{raw?.fill(0);}
+}
 // ZIP32, stored entries, generated locally after decryption. Names are flat,
 // normalized, unique and never interpreted as HTML or directory paths.
 const crcTable=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let j=0;j<8;j++)c=(c>>>1)^((c&1)?0xedb88320:0);return c>>>0;});

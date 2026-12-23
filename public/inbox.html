@@ -61,10 +61,7 @@
                 <label class="check-label"><input type="checkbox" id="one-time-transfer" aria-describedby="one-time-help">One-Time Drop</label>
                 <p id="one-time-help" class="muted small option-help hidden">The link stops working after one completed download or text retrieval.</p>
               </div>
-              <div class="protection-setting">
-                <label class="check-label"><input type="checkbox" id="encrypt-transfer" aria-describedby="encrypt-help">Encrypted Drop</label>
-                <p id="encrypt-help" class="muted small option-help hidden"></p>
-              </div>
+              <p id="encrypt-help" class="muted small" role="status">All transfers are encrypted in your browser.</p>
             </div>
             <button id="start-transfer" class="primary" type="button" disabled>Create link</button>
           </div>
@@ -118,7 +115,7 @@
             <label for="request-collection-url">Private collection link — keep for yourself</label>
             <div class="link-field"><input readonly id="request-collection-url" spellcheck="false"><button id="copy-collection-link" type="button">Copy link</button></div>
             <p id="copy-collection-status" class="small muted copy-status" role="status"></p>
-            <p class="muted small link-help">Anyone with the private collection link can download received files and close the request. Save it before leaving this page.</p>
+            <p class="muted small link-help">The collection link contains the private decryption key. Keep it to yourself and save it before leaving this page. Lost keys cannot be recovered.</p>
           </div>
           <div class="result-actions">
             <a id="open-collection" class="button primary" href="#" target="_blank" rel="noopener noreferrer">Open received files</a>

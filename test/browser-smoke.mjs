@@ -71,7 +71,7 @@ try{
   await page.locator('#inbox-files').setInputFiles([{name:'Inbox Test.txt',mimeType:'text/plain',buffer:Buffer.from('anonymous upload')},{name:'Second Test.txt',mimeType:'text/plain',buffer:Buffer.from('second file')}]);
   await page.locator('#selected-list').getByText('Second Test.txt',{exact:true}).waitFor();await page.locator('#transfer-hours').selectOption('6');
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-transfer-selection.png'),fullPage:true});
-  await page.locator('#start-transfer').click();await page.locator('#transfer-result').waitFor({state:'visible'});const transfer=await page.locator('#transfer-url').inputValue();assert.match(transfer,/\/share#[A-Za-z0-9_-]{43}$/);
+  await page.locator('#start-transfer').click();await page.locator('#transfer-result').waitFor({state:'visible'});const transfer=await page.locator('#transfer-url').inputValue();assert.match(transfer,/\/share#[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/);assert.equal(await page.locator('#encrypt-transfer').count(),0);
   await page.locator('#show-transfer-qr').click();await page.locator('#transfer-qr canvas').waitFor({state:'visible'});
   assert.equal(await page.locator('#transfer-qr canvas').evaluate(c=>c.width>100&&c.width===c.height&&c.getContext('2d').getImageData(0,0,1,1).data[0]===255),true);
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-transfer-result.png'),fullPage:true});
@@ -79,19 +79,23 @@ try{
   assert.equal(await page.locator('#show-transfer-qr').getAttribute('aria-expanded'),'true');
   assert.equal(await page.locator('a[href="/admin"]').count(),0);await page.goto(base+'/admin');await page.locator('#password').waitFor({state:'visible'});
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-admin-login.png'),fullPage:true});
-  await page.locator('#password').fill(password);await page.locator('#login-form button[type=submit]').click();await page.locator('#dashboard').waitFor({state:'visible'});await page.locator('#file-list').getByText('Inbox Test.txt',{exact:true}).waitFor();await checkBrand(page);
+  await page.locator('#password').fill(password);await page.locator('#login-form button[type=submit]').click();await page.locator('#dashboard').waitFor({state:'visible'});await page.locator('#file-list').getByText('encrypted-drop.bin',{exact:true}).waitFor();await checkBrand(page);
   await checkLayout(page,'dashboard',['#new-request','#drop-zone .primary','#retention','#refresh']);
   await page.locator('#files-input').setInputFiles({name:'Smoke Test.txt',mimeType:'text/plain',buffer:Buffer.from('Celex Drop test')});await page.locator('#file-list').getByText('Smoke Test.txt',{exact:true}).waitFor();
   await page.locator('#file-list .list-row').filter({hasText:'Smoke Test.txt'}).getByRole('button',{name:'Share'}).click();await page.locator('#grant-form button[type=submit]').click();await page.locator('#link-result').waitFor({state:'visible'});const share=await page.locator('#result-url').inputValue();await page.locator('#finish-link').click();
-  const guest=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,colorScheme:'light',acceptDownloads:true});const guestPage=await guest.newPage();guestPage.on('pageerror',e=>errors.push(e.message));guestPage.on('response',r=>{if(r.url()===base+'/api/public/download'&&r.status()>=400)console.error('Public download failed:',r.status());});await guestPage.goto(base);await guestPage.getByRole('heading',{name:'Share files'}).waitFor();await guestPage.getByText('Max.',{exact:false}).first().waitFor();await checkBrand(guestPage,true);assert.equal(await guestPage.locator('a[href="/admin"]').count(),0);if(process.env.SCREENSHOT_DIR)await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-inbox-mobile.png'),fullPage:true});await guestPage.goto(transfer);await guestPage.getByRole('heading',{name:'2 files'}).waitFor();
-  await checkLayout(guestPage,'recipient',['#download-button','#shared-files .actions button']);
+  const guest=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,colorScheme:'light',acceptDownloads:true});const guestPage=await guest.newPage();guestPage.on('pageerror',e=>errors.push(e.message));guestPage.on('response',r=>{if(r.url()===base+'/api/public/download'&&r.status()>=400)console.error('Public download failed:',r.status());});await guestPage.goto(base);await guestPage.getByRole('heading',{name:'Share files'}).waitFor();await guestPage.getByText('Max.',{exact:false}).first().waitFor();await checkBrand(guestPage,true);assert.equal(await guestPage.locator('a[href="/admin"]').count(),0);if(process.env.SCREENSHOT_DIR)await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-inbox-mobile.png'),fullPage:true});await guestPage.goto(transfer);await guestPage.locator('#retrieve-transfer').click();await guestPage.getByRole('heading',{name:'2 files'}).waitFor();
+  await checkLayout(guestPage,'recipient',['#save-local','#shared-files .actions button']);
   const [single]=await Promise.all([guestPage.waitForEvent('download'),guestPage.getByRole('button',{name:'Download Inbox Test.txt'}).click()]);assert.equal(readFileSync(await single.path(),'utf8'),'anonymous upload');
   const [archive]=await Promise.all([guestPage.waitForEvent('download'),guestPage.getByRole('button',{name:'Download all (ZIP)'}).click()]);assert.equal(archive.suggestedFilename(),'Celex-Drop.zip');assert.equal(readFileSync(await archive.path()).readUInt32LE(0),0x04034b50);
   if(process.env.SCREENSHOT_DIR)await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-transfer-recipient.png'),fullPage:true});
-  assert.equal(await guestPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await guestPage.goto(share);await guestPage.getByRole('heading',{name:'Smoke Test.txt'}).waitFor();const [download]=await Promise.all([guestPage.waitForEvent('download'),guestPage.getByRole('button',{name:'Download file'}).click()]);assert.equal(readFileSync(await download.path(),'utf8'),'Celex Drop test');
-  await page.locator('#new-request').click();await page.locator('#request-label').fill('Receive files');await page.locator('#grant-form button[type=submit]').click();await page.locator('#link-result').waitFor({state:'visible'});const request=await page.locator('#result-url').inputValue();await page.locator('#finish-link').click();
+  assert.equal(await guestPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await guestPage.goto(share);await guestPage.locator('#retrieve-transfer').click();await guestPage.getByRole('heading',{name:'Smoke Test.txt'}).waitFor();const [download]=await Promise.all([guestPage.waitForEvent('download'),guestPage.getByRole('button',{name:'Download file'}).click()]);assert.equal(readFileSync(await download.path(),'utf8'),'Celex Drop test');
+  await page.locator('#new-request').click();await page.locator('#request-label').fill('Receive files');await page.locator('#grant-form button[type=submit]').click();await page.locator('#link-result').waitFor({state:'visible'});const request=await page.locator('#result-url').inputValue(),adminCollect=await page.locator('#admin-receipt-url').inputValue();await page.locator('#finish-link').click();
   await guestPage.goto(request);await guestPage.getByRole('heading',{name:'Receive files'}).waitFor();await guestPage.locator('#public-files').setInputFiles({name:'Mobile Test.txt',mimeType:'text/plain',buffer:Buffer.from('mobile upload')});await guestPage.getByText('✓ Mobile Test.txt – uploaded').waitFor();
-  await page.locator('#refresh').click();await page.locator('#file-list').getByText('Mobile Test.txt',{exact:true}).waitFor();
+  const adminCollection=await desktop.newPage();await adminCollection.goto(adminCollect);await adminCollection.locator('#retrieve-transfer').click();
+  await adminCollection.getByText('Mobile Test.txt',{exact:true}).waitFor();
+  const [adminReceived]=await Promise.all([adminCollection.waitForEvent('download'),adminCollection.locator('#save-local').click()]);
+  assert.equal(readFileSync(await adminReceived.path(),'utf8'),'mobile upload');
+  await page.locator('#refresh').click();assert.equal(await page.locator('#file-list').getByText('Mobile Test.txt',{exact:true}).count(),0);
   if(process.env.SCREENSHOT_DIR){await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-desktop.png'),fullPage:true});await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-public-mobile.png'),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-dashboard-mobile.png'),fullPage:true});}
   assert.equal(await guestPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   const requestPage=await desktop.newPage();requestPage.on('pageerror',e=>errors.push(e.message));
@@ -104,7 +108,7 @@ try{
   const collectPage=await desktop.newPage();collectPage.on('pageerror',e=>errors.push(e.message));await collectPage.goto(collectLink);await collectPage.locator('#collection-empty').waitFor({state:'visible'});
   await checkLayout(collectPage,'collection-empty',['#refresh-collection','#close-collection']);
   await guestPage.goto(sendLink);await guestPage.getByRole('heading',{name:'Browser Request Test'}).waitFor();await guestPage.locator('#public-files').setInputFiles({name:'Requested.txt',mimeType:'text/plain',buffer:Buffer.from('Request Drop test')});await guestPage.getByText('✓ Requested.txt – uploaded').waitFor();
-  await collectPage.locator('#refresh-collection').click();await collectPage.getByText('Requested.txt',{exact:true}).waitFor();const [received]=await Promise.all([collectPage.waitForEvent('download'),collectPage.getByRole('button',{name:'Download file'}).click()]);assert.equal(readFileSync(await received.path(),'utf8'),'Request Drop test');
+  await collectPage.locator('#refresh-collection').click();await collectPage.locator('#retrieve-transfer').click();await collectPage.getByText('Requested.txt',{exact:true}).waitFor();const [received]=await Promise.all([collectPage.waitForEvent('download'),collectPage.getByRole('button',{name:'Download file'}).click()]);assert.equal(readFileSync(await received.path(),'utf8'),'Request Drop test');
   collectPage.once('dialog',d=>d.accept());await collectPage.locator('#close-collection').click();await collectPage.getByText('Uploads closed',{exact:true}).waitFor();
   await guestPage.reload();await guestPage.getByText('Link is invalid, expired or revoked.',{exact:true}).waitFor();
   assert.equal(await collectPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
@@ -123,11 +127,11 @@ try{
   assert.equal(await guestPage.locator('#text-result').isVisible(),false);assert.equal(await guestPage.locator('#download-form').isVisible(),false);
   await checkLayout(guestPage,'protected-unlock',['#unlock-password','#unlock-submit']);
   await guestPage.locator('#unlock-password').fill('wrong-password');await guestPage.locator('#unlock-submit').click();await guestPage.waitForFunction(()=>/password/i.test(document.querySelector('#unlock-error').textContent));
-  await guestPage.locator('#unlock-password').fill(dropPassword);await guestPage.locator('#unlock-submit').click();await guestPage.locator('#received-text').waitFor({state:'visible'});
+  await guestPage.locator('#unlock-password').fill(dropPassword);await guestPage.locator('#unlock-submit').click();await guestPage.locator('#retrieve-transfer').click();await guestPage.locator('#received-text').waitFor({state:'visible'});
   assert.equal(await guestPage.locator('#received-text').inputValue(),sample);assert.equal(await guestPage.locator('#received-text').getAttribute('readonly'),'');
-  await checkLayout(guestPage,'received-text',['#received-text','#copy-text','#download-button']);
-  const [textDownload]=await Promise.all([guestPage.waitForEvent('download'),guestPage.locator('#download-button').click()]);assert.equal(readFileSync(await textDownload.path(),'utf8'),sample);
-  await receiptPage.locator('#refresh-receipt').click();await receiptPage.waitForFunction(()=>document.querySelector('#receipt-downloads').textContent==='1');assert.equal(await receiptPage.locator('#receipt-text-views').textContent(),'1');
+  await checkLayout(guestPage,'received-text',['#received-text','#copy-text','#save-local']);
+  const [textDownload]=await Promise.all([guestPage.waitForEvent('download'),guestPage.locator('#save-local').click()]);assert.equal(readFileSync(await textDownload.path(),'utf8'),sample);
+  await receiptPage.locator('#refresh-receipt').click();await receiptPage.waitForFunction(()=>document.querySelector('#receipt-downloads').textContent==='1');assert.equal(await receiptPage.locator('#receipt-text-views').textContent(),'0');
   await checkLayout(receiptPage,'receipt',['#refresh-receipt']);
   await guestPage.reload();await guestPage.locator('#unlock-form').waitFor({state:'visible'});
   // Private control permits revocation without admin credentials.
@@ -143,7 +147,7 @@ try{
     {name:'Confidential name.txt',mimeType:'text/plain',buffer:Buffer.from('CONFIDENTIAL_CONTENT_A')},
     {name:'Second name.txt',mimeType:'text/plain',buffer:Buffer.from('CONFIDENTIAL_CONTENT_B')}
   ]);
-  await encryptedPage.locator('#one-time-transfer').check();await encryptedPage.locator('#encrypt-transfer').check();
+  await encryptedPage.locator('#one-time-transfer').check();assert.equal(await encryptedPage.locator('#encrypt-transfer').count(),0);
   await checkLayout(encryptedPage,'encrypted-compose',['#transfer-hours','#start-transfer']);
   await encryptedPage.locator('#start-transfer').click();await encryptedPage.locator('#receipt-section').waitFor({state:'visible'});
   const encryptedLink=await encryptedPage.locator('#transfer-url').inputValue(),encryptedReceipt=await encryptedPage.locator('#receipt-url').inputValue();
@@ -167,7 +171,7 @@ try{
   await encryptedRecipient.reload();await encryptedRecipient.getByText('This one-time transfer has already been used.',{exact:true}).waitFor();
   privateReceipt.once('dialog',d=>d.accept());await privateReceipt.locator('#delete-transfer').click();await privateReceipt.waitForFunction(()=>document.querySelector('#receipt-meta').textContent.startsWith('Deleted'));
   await encryptedRecipient.reload();await encryptedRecipient.getByText('Link is invalid, expired or revoked.',{exact:true}).waitFor();
-  // Single-use plaintext is not retrieved just by opening the recipient page.
+  // Single-use encrypted text is not retrieved just by opening the recipient page.
   const onceText=await desktop.newPage();onceText.on('pageerror',e=>errors.push(e.message));
   await onceText.goto(base);await onceText.locator('#mode-text').click();await onceText.locator('#text-input').fill('Single-use note');
   await onceText.locator('#one-time-transfer').check();await onceText.locator('#start-transfer').click();await onceText.locator('#receipt-section').waitFor({state:'visible'});

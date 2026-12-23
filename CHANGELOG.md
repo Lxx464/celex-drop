@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- Require browser-side encryption for every new public file and text transfer, including password-protected and one-time transfers. Remove the opt-out.
+- Encrypt Request Drop uploads with per-request RSA-OAEP/SHA-256 keys and per-file AES-256-GCM envelopes. Only the private collection link can decrypt received files.
+- Administrator-created links now create encrypted copies or encrypted requests. Private storage remains separate.
+- Retire raw public inbox uploads and legacy plaintext link creation. Existing download links remain readable; old request links cannot accept new uploads.
+- Apply the 32 MiB browser encryption limit to all new transfers and request collections, including envelope overhead. No new runtime dependencies.
+
 ## 0.6.0
 
 - Add One-Time Drop with durable exclusive retrieval claims, explicit text retrieval and whole-transfer ZIP download.
