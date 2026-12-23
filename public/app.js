@@ -1,4 +1,4 @@
-import {encryptDrop,decryptDrop,keyFingerprint,encryptedSize,bundleZip} from '/static/encryption.mjs';
+import {encryptDrop,decryptDrop,keyFingerprint,encryptedSize,bundleZip,createRequestKeys,requestPublicKey,requestPrivateKey,encryptedRequestSize,encryptRequestFile,decryptRequestFile} from '/static/encryption.mjs';
 const $=id=>document.getElementById(id);
 const show=(el,visible=true)=>el.classList.toggle('hidden',!visible);
 const mk=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;};
@@ -23,11 +23,11 @@ function uploader(file,url,headers,onProgress){return new Promise((resolve,rejec
   x.onerror=()=>reject(new Error('Connection interrupted.'));x.onabort=()=>reject(new Error('Upload cancelled.'));x.timeout=300000;x.ontimeout=()=>reject(new Error('Upload timed out.'));x.send(file);
 });}
 function mountDrop(zone,input,onFiles){let depth=0;zone.addEventListener('dragenter',e=>{e.preventDefault();depth++;zone.classList.add('over');});zone.addEventListener('dragover',e=>e.preventDefault());zone.addEventListener('dragleave',()=>{if(--depth<=0){depth=0;zone.classList.remove('over');}});zone.addEventListener('drop',e=>{e.preventDefault();depth=0;zone.classList.remove('over');onFiles([...e.dataTransfer.files]);});input.addEventListener('change',()=>{const files=[...input.files];input.value='';onFiles(files);});}
-function uploadQueue({list,input,zone,endpoint,headers,canUpload,after}){
+function uploadQueue({list,input,zone,endpoint,headers,canUpload,after,prepare}){
   let busy=false;
   async function run(files){if(!files.length)return;if(busy){notice('Wait for the current uploads to finish.');return;}busy=true;input.disabled=true;list.replaceChildren();let succeeded=0;
     try{for(const file of files){const row=mk('div','upload-line');const status=mk('div','',file.name);const progress=mk('progress');progress.max=100;progress.value=0;progress.setAttribute('aria-label',`Upload: ${file.name}`);row.append(status,progress);list.append(row);
-      try{const invalid=canUpload?.(file);if(invalid)throw new Error(invalid);await uploader(file,endpoint,headers(),n=>progress.value=n);progress.value=100;status.textContent=`✓ ${file.name} – uploaded`;succeeded++;}
+      try{const invalid=canUpload?.(file);if(invalid)throw new Error(invalid);const payload=prepare?await prepare(file):file;await uploader(payload,endpoint,headers(),n=>progress.value=n);progress.value=100;status.textContent=`✓ ${file.name} – uploaded`;succeeded++;}
       catch(e){status.textContent=`${file.name} – ${e.message}`;status.classList.add('error-text');progress.remove();}
       await after?.();
     }}finally{busy=false;input.disabled=false;}
@@ -90,16 +90,20 @@ function requestDropUI(settings) {
   const form=$('request-drop-form'),result=$('request-drop-result'),button=$('create-request-drop');
   const upload=$('request-upload-url'),collection=$('request-collection-url');
   const resetQR=mountQR($('show-request-qr'),$('request-qr'),upload);
-  $('request-drop-limit').textContent=`Up to ${settings.maxFiles} files · ${size(settings.maxTransfer)} total · stored until expiry`;
+  const available=Boolean(globalThis.crypto?.subtle&&settings.maxEncrypted>=384);
+  $('request-drop-limit').textContent=available?`Encrypted before upload · Up to ${settings.maxFiles} files · ${size(settings.maxEncrypted)} total including encryption overhead`:'Encrypted requests require HTTPS, browser crypto support and sufficient storage.';
+  button.disabled=!available;
   form.addEventListener('submit',async e=>{
-    e.preventDefault();button.disabled=true;$('mode-send').disabled=true;$('mode-text').disabled=true;
+    e.preventDefault();if(!available)return;button.disabled=true;$('mode-send').disabled=true;$('mode-text').disabled=true;
     try{
-      const r=await api('/api/inbox/request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:$('request-drop-label').value,hours:Number($('request-drop-hours').value)})});
-      upload.value=r.uploadLink;collection.value=r.collectionLink;$('open-collection').href=r.collectionLink;
+      button.textContent='Creating keys…';
+      const keys=await createRequestKeys();
+      const r=await api('/api/inbox/request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:$('request-drop-label').value,hours:Number($('request-drop-hours').value),keyCheck:keys.keyCheck})});
+      upload.value=r.uploadLink+'.'+keys.publicKey;collection.value=r.collectionLink+'.'+keys.privateKey;$('open-collection').href=collection.value;
       $('request-drop-meta').textContent=`Expires ${date(r.expires)}`;
       show(form,false);show(result);$('copy-request-link').focus();
     }catch(e){notice(e.message,true);}
-    finally{button.disabled=false;$('mode-send').disabled=false;$('mode-text').disabled=false;}
+    finally{button.disabled=!available;button.textContent='Create request';$('mode-send').disabled=false;$('mode-text').disabled=false;}
   });
   $('copy-request-link').addEventListener('click',()=>copyValue(upload,$('copy-request-status')));
   $('copy-collection-link').addEventListener('click',()=>copyValue(collection,$('copy-collection-status')));
@@ -124,13 +128,13 @@ function mountModes(settings,switchTransfer){
 function transferUI(settings) {
   const input=$('inbox-files'),zone=$('inbox-drop'),start=$('start-transfer'),list=$('selected-list');
   const textInput=$('text-input'),protect=$('protect-transfer'),password=$('transfer-password');
-  const oneTime=$('one-time-transfer'),encrypt=$('encrypt-transfer');
+  const oneTime=$('one-time-transfer');
   const cryptoAvailable=Boolean(globalThis.crypto?.subtle&&settings.maxEncrypted>=128);
   let files=[],busy=false,staging=null,encryptedPlan=null,failed=0,mode='files';
   const textBytes=()=>new TextEncoder().encode(textInput.value).length;
   const currentFiles=()=>mode==='text'?[new File([textInput.value],'text.txt',{type:'text/plain'})]:files;
   function fitsEncrypted(){
-    if(!encrypt.checked)return true;
+    if(!cryptoAvailable)return false;
     try{return encryptedSize(currentFiles(),mode)<=settings.maxEncrypted;}catch{return false;}
   }
   const resetQR=mountQR($('show-transfer-qr'),$('transfer-qr'),$('transfer-url'));
@@ -146,19 +150,18 @@ function transferUI(settings) {
     show($('selected-files'),files.length>0);
     show($('file-compose'),!isText);show($('text-compose'),isText);
     $('text-size').textContent=`${size(bytes)} / ${size(settings.maxText)}`;$('text-size').classList.toggle('error-text',bytes>settings.maxText);
-    for(const id of ['inbox-files','mode-send','mode-text','mode-request','paste-files','clear-files','transfer-hours','text-input','protect-transfer','transfer-password','one-time-transfer','encrypt-transfer'])$(id).disabled=locked;
-    encrypt.disabled=locked||!cryptoAvailable;
+    for(const id of ['inbox-files','mode-send','mode-text','mode-request','paste-files','clear-files','transfer-hours','text-input','protect-transfer','transfer-password','one-time-transfer'])$(id).disabled=locked;
     show($('transfer-password-field'),protect.checked);
     show($('one-time-help'),oneTime.checked);
-    show($('encrypt-help'),encrypt.checked||!cryptoAvailable);
+    show($('encrypt-help'));
     const fits=fitsEncrypted();
-    $('encrypt-help').textContent=cryptoAvailable?(fits||!(isText?bytes:files.length)?'Files and names are encrypted in your browser. Max. '+size(settings.maxEncrypted)+' including encryption overhead.':'This transfer exceeds the encrypted size limit of '+size(settings.maxEncrypted)+'.'):'Encrypted Drop requires HTTPS, browser crypto support and sufficient storage.';
-    $('encrypt-help').classList.toggle('error-text',encrypt.checked&&!fits&&Boolean(isText?bytes:files.length));
+    $('encrypt-help').textContent=cryptoAvailable?(fits||!(isText?bytes:files.length)?'All transfers are encrypted in your browser.':'This transfer exceeds the encrypted size limit of '+size(settings.maxEncrypted)+'.'):'Encrypted transfers require HTTPS, browser crypto support and sufficient storage.';
+    $('encrypt-help').classList.toggle('error-text',!cryptoAvailable||!fits&&Boolean(isText?bytes:files.length));
     start.disabled=busy||(!staging&&((isText?(!bytes||bytes>settings.maxText):!files.length)||!fits));
     start.textContent=busy?'Uploading…':staging?'Retry creating link':'Create link';
   }
   function addFiles(added){
-    if(busy||staging||mode!=='files')return;
+    if(busy||staging||mode!=='files'||!cryptoAvailable)return;
     const valid=added.filter(f=>f.size>0&&f.size<=settings.maxFile);
     if(valid.length!==added.length)notice('Empty or oversized files were skipped.',true);
     if(files.length+valid.length>settings.maxFiles||[...files,...valid].reduce((n,f)=>n+f.size,0)>settings.maxTransfer){notice('The transfer exceeds the file count or total size limit.',true);return;}
@@ -168,7 +171,7 @@ function transferUI(settings) {
   mountPaste($('paste-files'),addFiles,()=>mode==='files'&&!busy&&!staging&&!$('share-mode').classList.contains('hidden')&&!$('transfer-compose').classList.contains('hidden'));
   $('clear-files').addEventListener('click',()=>{files=[];renderSelection();});
   textInput.addEventListener('input',renderSelection);protect.addEventListener('change',()=>{if(!protect.checked)password.value='';renderSelection();if(protect.checked)password.focus();});
-  oneTime.addEventListener('change',renderSelection);encrypt.addEventListener('change',renderSelection);
+  oneTime.addEventListener('change',renderSelection);
   async function finish(){
     const result=await api('/api/inbox/transfer/finish',{method:'POST',headers:{Authorization:`Bearer ${staging}`}});
     if(result.encrypted&&!encryptedPlan?.key)throw new Error('The encryption key was lost. Create a new transfer.');
@@ -191,15 +194,13 @@ function transferUI(settings) {
     busy=true;renderSelection();
     try{
       if(!staging){
-        if(encrypt.checked){
-          start.textContent='Encrypting…';
-          encryptedPlan=await encryptDrop(currentFiles(),mode,settings.maxEncrypted);
-        }else encryptedPlan=null;
-        const result=await api('/api/inbox/transfer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hours:Number($('transfer-hours').value),mode:encryptedPlan?'files':mode,oneTime:oneTime.checked,...(encryptedPlan?{encrypted:true,keyCheck:encryptedPlan.keyCheck}:{}),...(protect.checked?{password:password.value}:{})})});
+        start.textContent='Encrypting…';
+        encryptedPlan=await encryptDrop(currentFiles(),mode,settings.maxEncrypted);
+        const result=await api('/api/inbox/transfer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hours:Number($('transfer-hours').value),mode:'files',oneTime:oneTime.checked,encrypted:true,keyCheck:encryptedPlan.keyCheck,...(protect.checked?{password:password.value}:{})})});
         staging=result.token;failed=0;password.value='';$('inbox-list').replaceChildren();renderSelection();
-        const queue=encryptedPlan?[encryptedPlan.file]:currentFiles();
+        const queue=[encryptedPlan.file];
         for(const file of queue){
-          const line=mk('div','upload-line'),status=mk('div','',file.name),progress=mk('progress');
+          const line=mk('div','upload-line'),status=mk('div','','Encrypted transfer'),progress=mk('progress');
           progress.max=100;progress.value=0;progress.setAttribute('aria-label',`Upload: ${file.name}`);line.append(status,progress);$('inbox-list').append(line);
           try{await uploader(file,'/api/inbox/transfer/upload',{Authorization:`Bearer ${staging}`},n=>progress.value=n);progress.value=100;status.textContent=`✓ ${file.name} – uploaded`;}
           catch(e){failed++;status.textContent=`${file.name} – ${e.message}`;status.classList.add('error-text');progress.remove();}
@@ -212,7 +213,7 @@ function transferUI(settings) {
   $('copy-transfer').addEventListener('click',()=>copyValue($('transfer-url'),$('transfer-copy-status')));
   $('copy-receipt').addEventListener('click',()=>copyValue($('receipt-url'),$('receipt-copy-status')));
   function reset(){
-    resetQR();files=[];textInput.value='';staging=null;encryptedPlan=null;failed=0;protect.checked=false;oneTime.checked=false;encrypt.checked=false;password.value='';
+    resetQR();files=[];textInput.value='';staging=null;encryptedPlan=null;failed=0;protect.checked=false;oneTime.checked=false;password.value='';
     $('transfer-url').value=$('receipt-url').value='';$('open-receipt').href='#';$('transfer-copy-status').textContent=$('receipt-copy-status').textContent='';
     $('inbox-list').replaceChildren();show($('transfer-result'),false);show($('transfer-compose'));renderSelection();
   }
@@ -235,12 +236,12 @@ async function copyValue(input,status,label='Link'){
 if($('inbox-view')){
   try {
     const settings=await api('/api/inbox');
-    $('inbox-limit').textContent=settings.sharing?`Max. ${size(settings.maxFile)} per file · ${size(settings.maxTransfer)} per transfer · ${settings.maxFiles} files`:`Max. ${size(settings.maxFile)} per file · Stored for ${settings.retentionHours} hours`;
+    $('inbox-limit').textContent=settings.sharing?`Max. ${size(settings.maxEncrypted)} per transfer including encryption overhead · ${settings.maxFiles} files`:'Encrypted sharing is not enabled.';
     $('inbox-files').disabled=false;
     if(settings.sharing){mountModes(settings,transferUI(settings));}
     else{
-      $('inbox-title').textContent='Send files';$('inbox-desc').textContent='Files are delivered privately to the server owner.';
-      uploadQueue({list:$('inbox-list'),input:$('inbox-files'),zone:$('inbox-drop'),endpoint:'/api/inbox/upload',headers:()=>({}),canUpload:file=>file.size>settings.maxFile?'File too large.':null});
+      $('inbox-title').textContent='Sharing unavailable';$('inbox-desc').textContent='Ask the server owner for an encrypted request link.';
+      show($('inbox-drop'),false);$('inbox-files').disabled=true;
     }
   } catch(e) { $('inbox-limit').textContent=e.message;notice(e.message,true); }
 }else if(publicRoute){
@@ -266,22 +267,47 @@ if($('inbox-view')){
     $('copy-text').onclick=()=>copyValue($('received-text'),$('text-copy-status'),'Text');
     $('save-local').textContent='Download text';$('save-local').onclick=()=>saveBlob(new Blob([value],{type:'application/octet-stream'}),'text.txt');show($('save-local'));
   }
-  function localFiles(files){
-    $('public-title').textContent=files.length===1?files[0].name:files.length+' files';
-    $('shared-files').replaceChildren(...files.map(f=>row('↧',f.name,size(f.data.length),[action('Download',()=>saveBlob(new Blob([f.data],{type:'application/octet-stream'}),f.name))])));
-    show($('shared-files'),files.length>1);
+  function localFiles(files,collection=false){
+    if(!collection)$('public-title').textContent=files.length===1?files[0].name:files.length+' files';
+    $('shared-files').replaceChildren(...files.map(f=>{
+      const download=action('Download',()=>saveBlob(new Blob([f.data],{type:'application/octet-stream'}),f.name));
+      download.setAttribute('aria-label','Download '+f.name);
+      return row('↧',f.name,size(f.data.length),[download]);
+    }));
+    show($('shared-files'),collection||files.length>1);
     $('save-local').textContent=files.length===1?'Download file':'Download all (ZIP)';
     $('save-local').onclick=()=>files.length===1?saveBlob(new Blob([files[0].data],{type:'application/octet-stream'}),files[0].name):saveBlob(bundleZip(files),'Celex-Drop.zip');
     show($('save-local'));
   }
-  async function receiveEncrypted(){
-    const body=new URLSearchParams({token:secret,...(h['X-Drop-Unlock']?{unlock:h['X-Drop-Unlock']}:{})});
+  async function fetchEnvelope(bytes,file){
+    const body=new URLSearchParams({token:secret,...(file?{file}:{}),...(h['X-Drop-Unlock']?{unlock:h['X-Drop-Unlock']}:{})});
     const response=await fetch('/api/public/download',{method:'POST',body,cache:'no-store',credentials:'same-origin'});
     if(!response.ok){let msg='Download failed.';try{msg=(await response.json()).error||msg;}catch{}const e=new Error(msg);e.status=response.status;throw e;}
-    if(Number(response.headers.get('Content-Length'))!==state.bytes||state.bytes>32*1024**2)throw new Error('Invalid encrypted download length.');
+    if(Number(response.headers.get('Content-Length'))!==bytes||bytes>32*1024**2)throw new Error('Invalid encrypted download length.');
     const packet=await response.arrayBuffer();
-    if(packet.byteLength!==state.bytes)throw new Error('Incomplete encrypted download.');
-    return decryptDrop(packet,encryptionKey);
+    if(packet.byteLength!==bytes)throw new Error('Incomplete encrypted download.');
+    return packet;
+  }
+  async function receiveEncrypted(){return decryptDrop(await fetchEnvelope(state.bytes),encryptionKey);}
+  function retrieveCollection(privateKey){
+    const button=$('retrieve-transfer');
+    show($('retrieve-panel'),state.files.length>0);
+    $('retrieve-detail').textContent='Received files are encrypted. Decrypt them locally to see their names and download them.';
+    button.textContent='Decrypt files';
+    button.onclick=async()=>{
+      button.disabled=true;const files=[];let failed=0;
+      try{
+        if(state.bytes>32*1024**2||state.files.length>20)throw new Error('Collection exceeds the browser size limit.');
+        for(const [i,f] of state.files.entries()){
+          $('retrieve-status').textContent='Decrypting file '+(i+1)+' of '+state.files.length+'…';
+          try{files.push(await decryptRequestFile(await fetchEnvelope(f.bytes,f.id),privateKey));}catch{failed++;}
+        }
+        if(files.length)localFiles(files,true);
+        $('retrieve-detail').textContent=failed?'Some files could not be decrypted. Available files are shown below.':'Decrypted in this browser.';
+        $('retrieve-status').textContent=failed?failed+' file(s) could not be decrypted.':'';
+        show(button,failed>0);
+      }catch(e){$('retrieve-status').textContent=e.message;}finally{button.disabled=false;}
+    };
   }
   function explicitRetrieval(encrypted){
     const button=$('retrieve-transfer');
@@ -302,7 +328,14 @@ if($('inbox-view')){
   }
   async function renderRecipient(){
     await refreshPublic();
-    if(kind==='share'&&state.encrypted){
+    let requestKey;
+    if(kind==='request'){
+      if(!encryptionKey)throw new Error('The request encryption key is missing. Use the complete upload link.');
+      requestKey=await requestPublicKey(encryptionKey,state.keyCheck);
+    }else if(state.encryptedCollection){
+      if(!encryptionKey)throw new Error('The collection encryption key is missing. Use the complete private collection link.');
+      requestKey=await requestPrivateKey(encryptionKey,state.keyCheck);
+    }else if(kind==='share'&&state.encrypted){
       if(!encryptionKey||await keyFingerprint(encryptionKey)!==state.keyCheck)throw new Error('The encryption key is missing or incorrect. Use the complete share link.');
     }else if(encryptionKey!==undefined)throw new Error('The link is invalid.');
     const text=state.text&&!state.oneTime?await api('/api/public/text',{headers:h}):null;
@@ -317,7 +350,7 @@ if($('inbox-view')){
         show($('retrieve-transfer'),false);
         $('download-form').addEventListener('submit',()=>{setTimeout(()=>{$('download-button').disabled=true;$('retrieve-status').textContent='Download requested. Reload to check whether the link has been used.';},0);});
       }
-      $('download-token').value=secret;$('download-unlock').disabled=!h['X-Drop-Unlock'];$('download-unlock').value=h['X-Drop-Unlock']||'';show($('download-form'),!state.collection||state.files.length>0);
+      $('download-token').value=secret;$('download-unlock').disabled=!h['X-Drop-Unlock'];$('download-unlock').value=h['X-Drop-Unlock']||'';show($('download-form'),!state.encryptedCollection&&(!state.collection||state.files.length>0));
       if(state.collection){
         show($('collection-controls'));show($('collection-empty'),state.files.length===0);show($('close-collection'),state.accepting);
         $('collection-state').textContent=state.accepting?'Accepting uploads':'Uploads closed';
@@ -327,6 +360,7 @@ if($('inbox-view')){
           $('close-collection').disabled=true;try{await api('/api/public/collect/close',{method:'POST',headers:h});location.reload();}catch(e){notice(e.message,true);$('close-collection').disabled=false;}
         });
       }
+      if(state.encryptedCollection){retrieveCollection(requestKey);return;}
       if(state.files?.length>1){
         $('download-choice').disabled=false;$('download-choice').value='all';$('download-button').textContent='Download all (ZIP)';show($('shared-files'));
         for(const f of state.files){
@@ -347,13 +381,13 @@ if($('inbox-view')){
       }
     }
     else{
-      $('public-title').textContent=state.label;$('public-detail').textContent=`Send files · Expires ${date(state.expires)}`;show($('public-upload'));
+      $('public-title').textContent=state.label;$('public-detail').textContent=`Encrypted upload · Expires ${date(state.expires)}`;show($('public-upload'));
       function quota(){$('public-quota').textContent=`${state.remainingFiles} files left · ${size(state.remainingBytes)} available · max. ${size(state.maxFile)} per file`;}
-      quota();uploadQueue({list:$('public-list'),input:$('public-files'),zone:$('public-drop'),endpoint:'/api/public/upload',headers:()=>h,canUpload:file=>file.size>state.maxFile?'File too large.':file.size>state.remainingBytes||state.remainingFiles<1?'Link limit reached.':null,after:async()=>{try{await refreshPublic();quota();}catch(e){notice(e.message,true);}}});
+      quota();uploadQueue({list:$('public-list'),input:$('public-files'),zone:$('public-drop'),endpoint:'/api/public/upload',headers:()=>h,canUpload:file=>encryptedRequestSize(file)>state.maxFile?'File too large.':encryptedRequestSize(file)>state.remainingBytes||state.remainingFiles<1?'Link limit reached.':null,prepare:file=>encryptRequestFile(file,requestKey,Math.min(state.maxFile,state.remainingBytes)),after:async()=>{try{await refreshPublic();quota();}catch(e){notice(e.message,true);}}});
     }
   }
   try{
-    if(!/^[A-Za-z0-9_-]{43}$/.test(secret)||extraParts.length||(kind!=='share'&&encryptionKey!==undefined))throw new Error('The link is incomplete.');
+    if(!/^[A-Za-z0-9_-]{43}$/.test(secret)||extraParts.length||(kind==='receipt'&&encryptionKey!==undefined))throw new Error('The link is incomplete.');
     if(kind==='receipt'){
       await renderReceipt();
       async function controlTransfer(actionName){
@@ -388,17 +422,17 @@ if($('inbox-view')){
     }else{show($('public-content'),false);loadingError(e);}
   }
 }else{
-  let csrf='',state=null,grantKind='request',grantFile='';
+  let csrf='',state=null,grantKind='request',grantFile=null;
   function loggedOut(){csrf='';state=null;show($('login-view'));show($('dashboard'),false);show($('logout'),false);}
   function loggedIn(){show($('login-view'),false);show($('dashboard'));show($('logout'));}
   async function write(url,method='POST',data){return api(url,{method,headers:{'X-CSRF-Token':csrf,...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});}
   async function perform(fn){try{await fn();}catch(e){if(e.status===401)loggedOut();notice(e.message,true);}}
   function render(){
     $('storage-number').textContent=size(state.used);$('storage-detail').textContent=`of ${size(state.limit)} used`;$('storage-bar').value=Math.min(100,state.used/state.limit*100);$('max-file').textContent=`Max. ${size(state.maxFile)} per file`;
-    $('link-status').textContent=state.publicEnabled?'External links enabled':'External links disabled';$('link-status').classList.toggle('on',state.publicEnabled);$('new-request').disabled=!state.publicEnabled;show($('inbox-status'),state.inboxEnabled);$('inbox-status').textContent='Public uploads enabled · max. 24 h';
+    $('link-status').textContent=state.publicEnabled?'External links enabled':'External links disabled';$('link-status').classList.toggle('on',state.publicEnabled);$('new-request').disabled=!state.publicEnabled||state.maxEncrypted<384||!globalThis.crypto?.subtle;show($('inbox-status'),state.inboxEnabled);$('inbox-status').textContent='Public uploads enabled · max. 24 h';
     const files=$('file-list');files.replaceChildren();
     if(!state.files.length)files.append(mk('p','empty','No files uploaded yet.'));
-    for(const f of state.files){const d=mk('a','button','Download');d.href=`/api/file/${f.id}`;const s=action('Share',()=>openGrant('share',f));s.disabled=!state.publicEnabled;const del=action('Delete',()=>perform(async()=>{if(!confirm(`Delete “${f.name}”? It will no longer be downloadable.`))return;await write(`/api/file/${f.id}`,'DELETE');await refresh();notice('File deleted.');}),'subtle danger');files.append(row('↧',f.name,`${size(f.bytes)} · ${f.source?.startsWith('inbox:')?'Public transfer':f.source==='inbox'?'Public inbox':f.source?'Received':'Uploaded'} · until ${date(f.expires)}`,[d,s,del]));}
+    for(const f of state.files){const d=mk('a','button','Download');d.href=`/api/file/${f.id}`;const s=action('Share',()=>openGrant('share',f));s.disabled=!state.publicEnabled||f.name==='encrypted-drop.bin'||f.bytes>=state.maxEncrypted||!globalThis.crypto?.subtle;const del=action('Delete',()=>perform(async()=>{if(!confirm(`Delete “${f.name}”? It will no longer be downloadable.`))return;await write(`/api/file/${f.id}`,'DELETE');await refresh();notice('File deleted.');}),'subtle danger');files.append(row('↧',f.name,`${size(f.bytes)} · ${f.source?.startsWith('inbox:')?'Public transfer':f.source==='inbox'?'Public inbox':f.source?'Received':'Uploaded'} · until ${date(f.expires)}`,[d,s,del]));}
     const grants=$('grant-list');grants.replaceChildren();
     if(!state.grants.length)grants.append(mk('p','empty','No links yet.'));
     for(const g of state.grants){let meta=`${g.kind==='share'?'Download':'Upload request'} · ${g.revoked?'Revoked':g.consumed?'Used':`until ${date(g.expires)}`}`;if(g.kind==='request')meta+=` · ${g.used_files}/${g.max_files} files · ${size(g.used_bytes)}/${size(g.max_bytes)}`;const buttons=[];if(!g.revoked)buttons.push(action('Revoke',()=>perform(async()=>{if(!confirm('Revoke this link?'))return;await write(`/api/grant/${g.id}`,'DELETE');await refresh();notice('Link revoked.');}),'subtle danger'));grants.append(row(g.kind==='share'?'↗':'↑',g.label,meta,buttons));}
@@ -407,11 +441,41 @@ if($('inbox-view')){
   $('login-form').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const b=await api('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('password').value})});csrf=b.csrf;$('password').value='';await refresh();loggedIn();}catch(err){notice(err.message,true);}finally{button.disabled=false;}});
   $('logout').addEventListener('click',()=>perform(async()=>{await write('/api/logout');loggedOut();}));$('refresh').addEventListener('click',()=>perform(refresh));
   uploadQueue({list:$('upload-list'),input:$('files-input'),zone:$('drop-zone'),endpoint:'/api/upload',headers:()=>({'X-CSRF-Token':csrf,'X-Retention-Hours':$('retention').value}),canUpload:file=>state&&file.size>state.maxFile?'File too large.':null,after:()=>perform(refresh)});
-  function openGrant(kind,file){grantKind=kind;grantFile=file?.id||'';$('protect-grant').checked=false;$('one-time-grant').checked=false;$('grant-password').value='';show($('admin-protection'),kind==='share');show($('grant-password-field'),false);$('grant-password').required=false;show($('admin-receipt'),false);$('admin-receipt-status').textContent='';$('admin-receipt-url').value='';$('open-admin-receipt').href='#';$('grant-title').textContent=kind==='request'?'Request files':'Share file';$('file-context').textContent=file?.name||'';show($('file-context'),kind==='share');show($('request-fields'),kind==='request');$('request-label').required=kind==='request';for(const id of ['request-label','max-files','max-mib'])$(id).disabled=kind!=='request';$('max-mib').max=Math.floor(state.limit/1048576);$('max-mib').value=Math.min(200,Number($('max-mib').max));$('grant-desc').textContent=kind==='request'?'Recipients can only upload files. Received files stay in private storage for 7 days.':'Recipients can only download this file. The link expires no later than the file.';show($('grant-form'));show($('link-result'),false);$('copy-status').textContent='';$('grant-dialog').showModal();}
+  function openGrant(kind,file){grantKind=kind;grantFile=file||null;$('protect-grant').checked=false;$('one-time-grant').checked=false;$('grant-password').value='';show($('admin-protection'),kind==='share');show($('grant-password-field'),false);$('grant-password').required=false;show($('admin-receipt'),false);$('admin-receipt-label').textContent=kind==='request'?'Private collection link':'Private transfer control link';$('open-admin-receipt').textContent=kind==='request'?'Open received files':'View receipt';$('admin-receipt-status').textContent='';$('admin-receipt-url').value='';$('open-admin-receipt').href='#';$('grant-title').textContent=kind==='request'?'Request files':'Share file';$('file-context').textContent=file?.name||'';show($('file-context'),kind==='share');show($('request-fields'),kind==='request');$('request-label').required=kind==='request';for(const id of ['request-label','max-files','max-mib'])$(id).disabled=kind!=='request';$('max-mib').max=Math.floor(state.maxEncrypted/1048576);$('max-mib').value=Math.min(32,Number($('max-mib').max));$('grant-desc').textContent=kind==='request'?'Recipients can only upload encrypted files. Keep the private collection link.':'Creates an encrypted copy of the selected file. The original remains in private storage.';show($('grant-form'));show($('link-result'),false);$('copy-status').textContent='';$('grant-dialog').showModal();}
   $('new-request').addEventListener('click',()=>openGrant('request'));$('close-dialog').addEventListener('click',()=>$('grant-dialog').close());$('finish-link').addEventListener('click',()=>$('grant-dialog').close());
   $('protect-grant').addEventListener('change',()=>{const enabled=$('protect-grant').checked;show($('grant-password-field'),enabled);$('grant-password').required=enabled;if(enabled)$('grant-password').focus();else $('grant-password').value='';});
   $('copy-admin-receipt').addEventListener('click',()=>copyValue($('admin-receipt-url'),$('admin-receipt-status')));
-  $('grant-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;try{const payload={kind:grantKind,hours:Number($('grant-hours').value)};if(grantKind==='share'){payload.fileId=grantFile;payload.oneTime=$('one-time-grant').checked;if($('protect-grant').checked)payload.password=$('grant-password').value;}else Object.assign(payload,{label:$('request-label').value,maxFiles:Number($('max-files').value),maxBytes:Number($('max-mib').value)*1048576});const result=await write('/api/grants','POST',payload);$('result-url').value=result.link;$('grant-password').value='';if(result.receiptLink){$('admin-receipt-url').value=result.receiptLink;$('open-admin-receipt').href=result.receiptLink;show($('admin-receipt'));}show($('grant-form'),false);show($('link-result'));await refresh();}catch(err){notice(err.message,true);}finally{e.submitter.disabled=false;}});
+  $('grant-form').addEventListener('submit',async e=>{
+    e.preventDefault();const button=e.submitter;button.disabled=true;
+    try{
+      const payload={hours:Number($('grant-hours').value)};
+      let result;
+      if(grantKind==='share'){
+        if(!grantFile)throw new Error('File unavailable.');
+        button.textContent='Encrypting…';
+        const response=await fetch('/api/file/'+grantFile.id,{cache:'no-store',credentials:'same-origin'});
+        if(!response.ok||Number(response.headers.get('Content-Length'))!==grantFile.bytes||grantFile.bytes>=state.maxEncrypted)throw new Error('File unavailable or too large to encrypt.');
+        const contents=await response.arrayBuffer();
+        if(contents.byteLength!==grantFile.bytes)throw new Error('Incomplete file.');
+        const plan=await encryptDrop([new File([contents],grantFile.name)],'files',state.maxEncrypted);
+        payload.encrypted=true;payload.keyCheck=plan.keyCheck;payload.oneTime=$('one-time-grant').checked;
+        if($('protect-grant').checked)payload.password=$('grant-password').value;
+        const {token}=await write('/api/admin/transfer','POST',payload);
+        button.textContent='Uploading encrypted copy…';
+        const headers={Authorization:'Bearer '+token,'X-CSRF-Token':csrf};
+        await uploader(plan.file,'/api/admin/transfer/upload',headers,()=>{});
+        result=await api('/api/admin/transfer/finish',{method:'POST',headers});result.link+='.'+plan.key;
+      }else{
+        button.textContent='Creating keys…';const keys=await createRequestKeys();
+        Object.assign(payload,{label:$('request-label').value,maxFiles:Number($('max-files').value),maxBytes:Number($('max-mib').value)*1048576,keyCheck:keys.keyCheck});
+        const r=await write('/api/admin/request','POST',payload);
+        result={link:r.uploadLink+'.'+keys.publicKey,receiptLink:r.collectionLink+'.'+keys.privateKey};
+      }
+      $('result-url').value=result.link;$('grant-password').value='';
+      if(result.receiptLink){$('admin-receipt-url').value=result.receiptLink;$('open-admin-receipt').href=result.receiptLink;show($('admin-receipt'));}
+      show($('grant-form'),false);show($('link-result'));await refresh();
+    }catch(err){notice(err.message,true);}finally{button.disabled=false;button.textContent='Create link';}
+  });
   $('copy-link').addEventListener('click',()=>copyValue($('result-url'),$('copy-status')));
   try{const r=await api('/api/session');csrf=r.csrf;await refresh();loggedIn();}catch(e){loggedOut();if(e.status!==401)notice(e.message,true);}
 }

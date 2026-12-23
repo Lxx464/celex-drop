@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS receipts(grant_id TEXT PRIMARY KEY REFERENCES grants(
 CREATE TABLE IF NOT EXISTS transfer_options(grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
  one_time INTEGER NOT NULL DEFAULT 0, key_check TEXT, claimed INTEGER NOT NULL DEFAULT 0, consumed INTEGER, deleted INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS public_requests(upload_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE, collect_id TEXT UNIQUE NOT NULL REFERENCES grants(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS request_crypto(upload_id TEXT PRIMARY KEY REFERENCES public_requests(upload_id) ON DELETE CASCADE, key_check TEXT NOT NULL, admin_created INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS file_expiry ON files(expires);
 CREATE INDEX IF NOT EXISTS file_source ON files(source);`);
 const now = () => Date.now();
@@ -85,21 +86,29 @@ const getFile = (id) => idPattern.test(id) ? db.prepare('SELECT * FROM files WHE
 // Protected links use a distinct lookup domain so older versions fail closed on downgrade.
 const grantHash = (t, protectedShare=false, special=false) => hash(special?'policy-share-v2:'+t:protectedShare?'protected-share:'+t:t);
 function transferOptions(id){return db.prepare('SELECT * FROM transfer_options WHERE grant_id=?').get(id);}
-function optionsForCreate(b,canEncrypt=true){
+function optionsForCreate(b){
   if(b.oneTime!==undefined&&typeof b.oneTime!=='boolean')fail(400,'Invalid one-time option.');
   if(b.encrypted!==undefined&&typeof b.encrypted!=='boolean')fail(400,'Invalid encryption option.');
-  if(b.encrypted&&(!canEncrypt||maxEncrypted<128||!validToken(b.keyCheck)))fail(400,'Encrypted transfer unavailable or invalid.');
+  if(b.encrypted&&(maxEncrypted<128||!validToken(b.keyCheck)))fail(400,'Encrypted transfer unavailable or invalid.');
   if(!b.encrypted&&b.keyCheck!==undefined)fail(400,'Invalid encryption option.');
   return {oneTime:b.oneTime===true,keyCheck:b.encrypted?b.keyCheck:null};
 }
 function saveOptions(id,o){db.prepare('INSERT INTO transfer_options(grant_id,one_time,key_check) VALUES(?,?,?)').run(id,Number(o.oneTime),o.keyCheck);}
 function shareFlags(id){const o=transferOptions(id);return {oneTime:Boolean(o?.one_time),encrypted:Boolean(o?.key_check),...(o?.key_check?{keyCheck:o.key_check}:{})};}
 
+const requestHash=t=>hash('encrypted-request-v1:'+t);
+function requestCrypto(id){return db.prepare('SELECT * FROM request_crypto WHERE upload_id=?').get(id);}
 function getGrant(t,kind) {
   if(!PUBLIC||!validToken(t))return null;
   const query=db.prepare('SELECT * FROM grants WHERE hash=? AND kind=? AND revoked=0 AND expires>?');
   const g=query.get(grantHash(t),kind,now());
-  if(g||kind!=='share')return g;
+  if(g)return g;
+  const requestGrant=query.get(requestHash(t),kind,now());
+  if(requestGrant){
+    const r=kind==='request'?publicRequestByUpload(requestGrant.id):publicRequestByCollection(requestGrant.id);
+    if(r&&requestCrypto(r.upload_id))return requestGrant;
+  }
+  if(kind!=='share')return null;
   const protectedGrant=query.get(grantHash(t,true),kind,now());
   if(protectedGrant&&sharePassword(protectedGrant))return protectedGrant;
   const policyGrant=query.get(grantHash(t,false,true),kind,now());
@@ -186,7 +195,10 @@ async function upload(req, grant=null, inbox=false) {
   if(!Number.isSafeInteger(bytes)||bytes<1) fail(411,'Missing file size or empty file.');
   if(bytes>(inbox?maxInboxFile:maxFile)) fail(413,'File exceeds the size limit.');
   const name=safeName(req.headers['x-file-name']);
-  if(grant&&transferOptions(grant.id)?.key_check&&name!=='encrypted-drop.bin')fail(400,'Expected an encrypted envelope.');
+  const encryptedRequest=grant?.kind==='request'&&requestCrypto(grant.id);
+  const encryptedTransfer=grant?.kind==='share'&&transferOptions(grant.id)?.key_check;
+  if(inbox&&(!encryptedRequest&&!encryptedTransfer))fail(410,'This upload link predates required encryption. Create a new link.');
+  if((encryptedRequest||encryptedTransfer)&&(name!=='encrypted-drop.bin'||bytes>maxEncrypted))fail(400,'Expected an encrypted envelope.');
   const retention=inbox && grant ? Math.max(0,grant.expires-now()) : inbox ? 86400000 : grant ? 7*86400000 : bounded(Number(req.headers['x-retention-hours']||168),1,720,'Retention')*3600000;
   if(activeUploads>=maxUploads) fail(429,'Too many uploads in progress.');
   if(db.prepare('SELECT COUNT(*) AS n FROM files').get().n+activeUploads>=2000) fail(507,'File count limit reached.');
@@ -210,6 +222,7 @@ async function upload(req, grant=null, inbox=false) {
       const current=db.prepare('SELECT * FROM grants WHERE id=? AND revoked=0 AND expires>?').get(grant.id,now());
       if(!current||(inbox&&grant.kind==='share'&&db.prepare('SELECT finalized FROM transfers WHERE grant_id=?').get(grant.id)?.finalized!==0)||(inbox&&grant.kind==='request'&&!openPublicRequest(grant.id))||current.used_files+1>current.max_files||current.used_bytes+bytes>current.max_bytes) fail(409,'Upload link is no longer available.');
     }
+    if(encryptedTransfer||encryptedRequest)validateEnvelopePath(part,bytes,Boolean(encryptedRequest));
     renameSync(part,blobPath(id)); moved=true;
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -230,7 +243,8 @@ async function upload(req, grant=null, inbox=false) {
 function publicRequestByUpload(id) { return db.prepare('SELECT * FROM public_requests WHERE upload_id=?').get(id); }
 function publicRequestByCollection(id) { return db.prepare('SELECT * FROM public_requests WHERE collect_id=?').get(id); }
 function openPublicRequest(uploadId) {
-  return Boolean(INBOX && db.prepare('SELECT 1 FROM public_requests r JOIN grants u ON u.id=r.upload_id JOIN grants c ON c.id=r.collect_id WHERE r.upload_id=? AND u.revoked=0 AND c.revoked=0 AND u.expires>? AND c.expires>?').get(uploadId,now(),now()));
+  const crypto=requestCrypto(uploadId);
+  return Boolean(crypto&&(INBOX||crypto.admin_created)&&db.prepare('SELECT 1 FROM public_requests r JOIN grants u ON u.id=r.upload_id JOIN grants c ON c.id=r.collect_id WHERE r.upload_id=? AND u.revoked=0 AND c.revoked=0 AND u.expires>? AND c.expires>?').get(uploadId,now(),now()));
 }
 function requestFiles(r) {
   return db.prepare('SELECT * FROM files WHERE source=? AND expires>? ORDER BY created,id').all('inbox:'+r.upload_id,now());
@@ -323,11 +337,18 @@ function receiptView(r){
   return {downloads:r.downloads,lastDownload:r.last_download,textViews:r.text_views,lastTextView:r.last_text_view,expires:r.expires,revoked:Boolean(r.revoked),text:r.mode==='text',
     control:Boolean(r.controlled),canDelete:Boolean(r.controlled&&!r.file_id&&r.finalized===1),deleted:Boolean(r.deleted),oneTime:Boolean(r.one_time),consumed:r.consumed||null,inProgress:Boolean(r.claimed),encrypted:Boolean(r.key_check)};
 }
+function validateEnvelopePath(file,bytes,request=false){
+  if(bytes<(request?298:38)||bytes>maxEncrypted)fail(400,'Invalid encrypted envelope.');
+  const fd=openSync(file,'r');
+  try{
+    const magic=Buffer.alloc(4);
+    if(readSync(fd,magic,0,4,0)!==4||magic.toString('ascii')!==(request?'CD02':'CD01'))fail(400,'Invalid encrypted envelope.');
+    if(request&&(readSync(fd,magic,0,4,260)!==4||magic.toString('ascii')!=='CD01'))fail(400,'Invalid encrypted envelope.');
+  }finally{closeSync(fd);}
+}
 function validateEnvelope(f){
-  if(!f||f.name!=='encrypted-drop.bin'||f.bytes<38||f.bytes>maxEncrypted)fail(400,'Invalid encrypted envelope.');
-  const fd=openSync(checkedBlob(f),'r');
-  try{const magic=Buffer.alloc(4);if(readSync(fd,magic,0,4,0)!==4||magic.toString('ascii')!=='CD01')fail(400,'Invalid encrypted envelope.');}
-  finally{closeSync(fd);}
+  if(!f||f.name!=='encrypted-drop.bin')fail(400,'Invalid encrypted envelope.');
+  validateEnvelopePath(checkedBlob(f),f.bytes);
 }
 function readText(f){
   if(!f||f.bytes>maxText)fail(413,'Text is too large.');
@@ -391,16 +412,22 @@ const server=http.createServer(async(req,res)=>{
   try {
     // Never use forwarding headers for authentication or target-origin checks.
     if(!req.url.startsWith('/')||req.url.startsWith('//')) fail(400,'Invalid request.');
-    const url=new URL(req.url,'http://localhost'); const p=url.pathname, method=req.method;
+    const url=new URL(req.url,'http://localhost'); let p=url.pathname; const method=req.method;
     if(method==='GET'&&p==='/health') return json(res,200,{ok:true});
     if(method==='GET'&&staticFiles.has(p)) { if(req.headers.host!==APP.host&&req.headers.host!==PUBLIC?.host&&req.headers.host!==INBOX?.host) fail(404,'Not found.'); return staticResponse(res,...staticFiles.get(p)); }
     if(method==='GET'&&p==='/'&&INBOX&&req.headers.host===INBOX.host) return staticResponse(res,'inbox.html','text/html; charset=utf-8');
+    const adminTransfer=p.startsWith('/api/admin/transfer')||p==='/api/admin/request';
+    if(adminTransfer){matchHost(req,APP);adminWrite(req);p=p.replace('/api/admin/','/api/inbox/');}
     if(p==='/api/inbox'||p.startsWith('/api/inbox/')) {
-      matchHost(req,INBOX);
-      if(method==='GET'&&p==='/api/inbox') return json(res,200,{maxFile:PUBLIC?Math.min(maxInboxFile,maxTransfer):maxInboxFile,retentionHours:24,adminAtSameOrigin:INBOX.host===APP.host,...(PUBLIC?{sharing:true,maxTransfer,maxFiles:transferFileLimit,maxText,maxEncrypted}:{})});
+      if(!adminTransfer)matchHost(req,INBOX);
+      const uploadOrigin=adminTransfer?APP:INBOX;
+      if(method==='GET'&&p==='/api/inbox') return json(res,200,{maxFile:maxEncrypted,retentionHours:24,adminAtSameOrigin:INBOX.host===APP.host,...(PUBLIC?{sharing:true,maxTransfer:maxEncrypted,maxFiles:transferFileLimit,maxText,maxEncrypted}:{})});
       if(method==='POST'&&p==='/api/inbox/request') {
-        sameOrigin(req,INBOX);if(!PUBLIC)fail(404,'Sharing is disabled.');throttle('transfer-create',15,60000);
-        const b=await bodyJson(req),hours=bounded(b.hours,1,24,'Expiry');
+        sameOrigin(req,uploadOrigin);if(!PUBLIC)fail(404,'Sharing is disabled.');throttle('transfer-create',15,60000);
+        const b=await bodyJson(req),hours=bounded(b.hours,1,adminTransfer?168:24,'Expiry');
+        if(!validToken(b.keyCheck)||maxEncrypted<384)fail(400,'Encrypted request unavailable or invalid.');
+        const count=adminTransfer?bounded(b.maxFiles,1,transferFileLimit,'File count'):transferFileLimit;
+        const bytes=adminTransfer?bounded(b.maxBytes,384,maxEncrypted,'Total size'):maxEncrypted;
         const label=typeof b.label==='string'?b.label.trim():'';
         if(label.length>100||/[\x00-\x1f\x7f]/.test(label))fail(400,'Enter a valid name.');
         if(activeGrantCount()+2>100||db.prepare('SELECT COUNT(*) AS n FROM public_requests r JOIN grants c ON c.id=r.collect_id WHERE c.revoked=0 AND c.expires>?').get(now()).n>=10)fail(429,'Too many active file requests.');
@@ -408,18 +435,20 @@ const server=http.createServer(async(req,res)=>{
         db.exec('BEGIN IMMEDIATE');
         try{
           const insert=db.prepare('INSERT INTO grants(id,hash,kind,label,created,expires,max_files,max_bytes) VALUES(?,?,?,?,?,?,?,?)');
-          insert.run(uploadId,hash(uploadSecret),'request',label||'File request',created,expires,transferFileLimit,maxTransfer);
-          insert.run(collectId,hash(collectSecret),'share',label||'File request',created,expires,0,0);
+          insert.run(uploadId,requestHash(uploadSecret),'request',label||'File request',created,expires,count,bytes);
+          insert.run(collectId,requestHash(collectSecret),'share',label||'File request',created,expires,0,0);
           db.prepare('INSERT INTO public_requests VALUES (?,?)').run(uploadId,collectId);
+          db.prepare('INSERT INTO request_crypto VALUES (?,?,?)').run(uploadId,b.keyCheck,Number(adminTransfer));
           db.exec('COMMIT');
         }catch(e){db.exec('ROLLBACK');throw e;}
         return json(res,201,{uploadLink:`${PUBLIC.origin}/receive#${uploadSecret}`,collectionLink:`${PUBLIC.origin}/share#${collectSecret}`,expires});
       }
       if(method==='POST'&&p==='/api/inbox/transfer') {
-        sameOrigin(req,INBOX);if(!PUBLIC)fail(404,'Sharing is disabled.');throttle('transfer-create',15,60000);
-        const b=await bodyJson(req),hours=bounded(b.hours,1,24,'Expiry');
+        sameOrigin(req,uploadOrigin);if(!PUBLIC)fail(404,'Sharing is disabled.');throttle('transfer-create',15,60000);
+        const b=await bodyJson(req),hours=bounded(b.hours,1,adminTransfer?168:24,'Expiry');
         const mode=b.mode??'files';if(!['files','text'].includes(mode))fail(400,'Invalid transfer mode.');
         const options=optionsForCreate(b);
+        if(!options.keyCheck)fail(400,'Client-side encryption is required.');
         const protection=await prepareProtection(b.password);
         const storedMode=options.keyCheck?'files':mode;
         if(activeGrantCount()>=100||db.prepare('SELECT COUNT(*) AS n FROM transfers t JOIN grants g ON t.grant_id=g.id WHERE t.finalized=0 AND g.revoked=0 AND g.expires>?').get(now()).n>=10)fail(429,'Too many unfinished transfers.');
@@ -435,22 +464,18 @@ const server=http.createServer(async(req,res)=>{
         return json(res,201,{token:secret});
       }
       if(method==='POST'&&p==='/api/inbox/transfer/upload') {
-        sameOrigin(req,INBOX);const {g,t}=transferGrant(req);if(t.finalized)fail(409,'Transfer is complete.');
+        sameOrigin(req,uploadOrigin);const {g,t}=transferGrant(req);if(t.finalized)fail(409,'Transfer is complete.');if(!transferOptions(g.id)?.key_check)fail(410,'Create a new encrypted transfer.');
         throttle('inbox',30,60000);return json(res,201,await upload(req,g,true));
       }
       if(method==='POST'&&p==='/api/inbox/transfer/finish') {
-        sameOrigin(req,INBOX);const {g,t,sender}=transferGrant(req);
+        sameOrigin(req,uploadOrigin);const {g,t,sender}=transferGrant(req);
         if(!t.finalized){
+          if(!transferOptions(g.id)?.key_check)fail(410,'Create a new encrypted transfer.');
           if(pending.has(g.id))fail(409,'Uploads are still in progress.');
           const n=db.prepare('SELECT COUNT(*) AS n FROM files WHERE source=? AND expires>?').get('inbox:'+g.id,now()).n;
           if(!n){db.prepare('DELETE FROM grants WHERE id=?').run(g.id);fail(400,'No files uploaded.');}
-          if(transferOptions(g.id)?.key_check){
-            const f=db.prepare('SELECT * FROM files WHERE source=? AND expires>?').get('inbox:'+g.id,now());
-            try{validateEnvelope(f);}catch(e){if(e instanceof HttpError&&e.status===400){removeFile(f.id);db.prepare('DELETE FROM grants WHERE id=?').run(g.id);}throw e;}
-          }else if(sender?.mode==='text'){
-            const f=db.prepare('SELECT * FROM files WHERE source=? AND expires>?').get('inbox:'+g.id,now());
-            try{readText(f);}catch(e){if(e instanceof HttpError&&e.status===400){removeFile(f.id);db.prepare('DELETE FROM grants WHERE id=?').run(g.id);}throw e;}
-          }
+          const f=db.prepare('SELECT * FROM files WHERE source=? AND expires>?').get('inbox:'+g.id,now());
+          try{validateEnvelope(f);}catch(e){if(e instanceof HttpError&&e.status===400){removeFile(f.id);db.prepare('DELETE FROM grants WHERE id=?').run(g.id);}throw e;}
           const expires=now()+t.hours*3600000;
           db.exec('BEGIN IMMEDIATE');
           try{
@@ -467,8 +492,7 @@ const server=http.createServer(async(req,res)=>{
           ...(sender?{receiptLink:`${PUBLIC.origin}/receipt#${transferCapability(secret,'receipt')}`,text:sender.mode==='text',protected:Boolean(sharePassword(g)),...shareFlags(g.id)}:{})});
       }
       if(method==='POST'&&p==='/api/inbox/upload') {
-        sameOrigin(req,INBOX);throttle('inbox',30,60000);await upload(req,null,true);
-        return json(res,201,{ok:true});
+        sameOrigin(req,uploadOrigin);fail(410,'Unencrypted inbox uploads are disabled. Use an encrypted transfer or request link.');
       }
       fail(404,'Not found.');
     }
@@ -519,6 +543,8 @@ const server=http.createServer(async(req,res)=>{
           const request=publicRequestByCollection(g.id);
           const files=(request?requestFiles(request):transferFiles(g)).map(({id,name,bytes})=>({id,name,bytes}));
           const flags=shareFlags(g.id);
+          const crypto=request&&requestCrypto(request.upload_id);
+          if(crypto)return json(res,200,{name:g.label,files:files.map(({id,bytes})=>({id,bytes})),bytes:files.reduce((n,f)=>n+f.bytes,0),expires:g.expires,collection:true,encryptedCollection:true,keyCheck:crypto.key_check,accepting:openPublicRequest(request.upload_id)});
           if(flags.encrypted)return json(res,200,{name:'Encrypted Drop',bytes:files[0].bytes,expires:g.expires,...flags});
           return json(res,200,{name:request?g.label:files.length===1?files[0].name:`${files.length} files`,files,bytes:files.reduce((n,f)=>n+f.bytes,0),expires:g.expires,...flags,...(request?{collection:true,accepting:openPublicRequest(request.upload_id)}:shareMode(g.id)==='text'?{text:true}:{})});
         }
@@ -531,6 +557,10 @@ const server=http.createServer(async(req,res)=>{
         const request=publicRequestByCollection(g.id);const files=request?requestFiles(request):transferFiles(g);
         if(!files.length)fail(404,'Files unavailable.');
         const flags=shareFlags(g.id);
+        if(request&&requestCrypto(request.upload_id)){
+          if(!params.has('file')||params.get('file')==='all')fail(400,'Retrieve encrypted request files individually.');
+          return download(res,files.find(f=>f.id===params.get('file')),g.id);
+        }
         if(flags.encrypted){
           if(params.has('file'))fail(400,'An encrypted transfer must be downloaded as a single envelope.');
           return download(res,files[0],g.id);
@@ -546,13 +576,16 @@ const server=http.createServer(async(req,res)=>{
       }
       if(method==='GET'&&p==='/api/public/request') {
         const g=grantOr404(bearer(req),'request'),r=publicRequestByUpload(g.id);
-        if(r&&!openPublicRequest(g.id))fail(404,'This request is closed.');
-        return json(res,200,{label:g.label,expires:g.expires,remainingFiles:Math.max(0,g.max_files-g.used_files),remainingBytes:Math.max(0,g.max_bytes-g.used_bytes),maxFile:r?Math.min(maxInboxFile,maxTransfer):maxFile});
+        const crypto=r&&requestCrypto(g.id);
+        if(!crypto)fail(410,'This upload link predates required encryption. Ask for a new request link.');
+        if(!openPublicRequest(g.id))fail(404,'This request is closed.');
+        return json(res,200,{label:g.label,expires:g.expires,remainingFiles:Math.max(0,g.max_files-g.used_files),remainingBytes:Math.max(0,g.max_bytes-g.used_bytes),maxFile:maxEncrypted,keyCheck:crypto.key_check});
       }
       if(method==='POST'&&p==='/api/public/upload') {
         sameOrigin(req,PUBLIC);const g=grantOr404(bearer(req),'request'),r=publicRequestByUpload(g.id);
-        if(r&&!openPublicRequest(g.id))fail(404,'This request is closed.');
-        throttle(r?'inbox':'upload:'+g.id,30,60000);return json(res,201,await upload(req,g,Boolean(r)));
+        if(!r||!requestCrypto(g.id))fail(410,'This upload link predates required encryption. Ask for a new request link.');
+        if(!openPublicRequest(g.id))fail(404,'This request is closed.');
+        throttle('inbox',30,60000);return json(res,201,await upload(req,g,true));
       }
       fail(404,'Not found.');
     }
@@ -569,32 +602,13 @@ const server=http.createServer(async(req,res)=>{
     if(method==='GET'&&p==='/api/session') { const a=auth(req);return json(res,200,{csrf:a.session.csrf}); }
     if(method==='GET'&&p==='/api/dashboard') {
       auth(req);const files=db.prepare('SELECT * FROM files WHERE expires>? ORDER BY created DESC').all(now());const grants=db.prepare('SELECT * FROM grants WHERE expires>? ORDER BY created DESC').all(now()).map(publicInfo);
-      return json(res,200,{files,grants,used:used(),limit:maxStorage,maxFile,publicEnabled:Boolean(PUBLIC),inboxEnabled:Boolean(INBOX)});
+      return json(res,200,{files,grants,used:used(),limit:maxStorage,maxFile,maxEncrypted,publicEnabled:Boolean(PUBLIC),inboxEnabled:Boolean(INBOX)});
     }
     if(method==='GET'&&p.startsWith('/api/file/')) {auth(req);return download(res,getFile(p.slice('/api/file/'.length)));}
     if(method==='POST'&&p==='/api/logout') {const a=adminWrite(req);sessions.delete(a.key);setCookie(res,'',0);return json(res,200,{ok:true});}
     if(method==='POST'&&p==='/api/upload') {adminWrite(req);return json(res,201,await upload(req));}
     if(method==='DELETE'&&p.startsWith('/api/file/')) {adminWrite(req);const f=getFile(p.slice('/api/file/'.length));if(!f)fail(404,'File unavailable.');removeFile(f.id);return json(res,200,{ok:true});}
-    if(method==='POST'&&p==='/api/grants') {
-      adminWrite(req);if(!PUBLIC)fail(403,'External links are disabled.');const b=await bodyJson(req);
-      if(!['share','request'].includes(b.kind))fail(400,'Invalid link type.');
-      const expires=now()+bounded(b.hours,1,168,'Expiry')*3600000;
-      let file=null, label='', count=0, bytes=0;
-      if(b.kind==='share'){file=getFile(b.fileId||'');if(!file)fail(404,'File unavailable.');label=file.name;}
-      else {label=typeof b.label==='string'?b.label.trim():'';if(!label||label.length>100||/[\x00-\x1f\x7f]/.test(label))fail(400,'Enter a valid name.');count=bounded(b.maxFiles,1,20,'File count');bytes=bounded(b.maxBytes,1,maxStorage,'Total size');}
-      const options=optionsForCreate(b,false);if(b.kind!=='share'&&options.oneTime)fail(400,'One-time applies to download links only.');
-      const protection=b.kind==='share'?await prepareProtection(b.password):null;
-      if(activeGrantCount()>=100)fail(429,'Too many active links.');
-      if(file&&!getFile(file.id))fail(404,'File unavailable.');
-      const t=token(), id=randomUUID(), end=file?Math.min(expires,file.expires):expires,receipt=b.kind==='share'?token():null;
-      db.exec('BEGIN IMMEDIATE');
-      try{
-        db.prepare('INSERT INTO grants(id,hash,kind,file_id,label,created,expires,max_files,max_bytes) VALUES(?,?,?,?,?,?,?,?,?)').run(id,grantHash(t,Boolean(protection),options.oneTime),b.kind,file?.id||null,label,now(),end,count,bytes);
-        if(receipt){saveProtection(id,protection);saveOptions(id,options);addReceipt(id,receipt);}
-        db.exec('COMMIT');
-      }catch(e){db.exec('ROLLBACK');throw e;}
-      return json(res,201,{id,link:`${PUBLIC.origin}/${b.kind==='share'?'share':'receive'}#${t}`,expires:end,...(receipt?{receiptLink:`${PUBLIC.origin}/receipt#${receipt}`}:{})});
-    }
+    if(method==='POST'&&p==='/api/grants') {adminWrite(req);fail(410,'Create an encrypted transfer or request instead.');}
     if(method==='DELETE'&&p.startsWith('/api/grant/')) {adminWrite(req);const id=p.slice('/api/grant/'.length);if(!idPattern.test(id))fail(404,'Link not found.');const result=db.prepare('UPDATE grants SET revoked=1 WHERE id=?').run(id);if(!result.changes)fail(404,'Link not found.');return json(res,200,{ok:true});}
     fail(404,'Not found.');
   } catch(e) {

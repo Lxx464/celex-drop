@@ -39,3 +39,22 @@ test('encrypted text is literal UTF-8, and locally generated ZIP checks CRCs and
   }
   assert.equal(zip.readUInt32LE(offset),0x02014b50);assert.equal(zip.readUInt32LE(zip.length-22),0x06054b50);
 });
+
+test('request encryption keeps private keys separate, authenticates content and rejects incorrect keys or modified envelopes',async()=>{
+  const {createRequestKeys,requestPublicKey,requestPrivateKey,encryptRequestFile,decryptRequestFile,encryptedRequestSize}=await import('../public/encryption.mjs');
+  const a=await createRequestKeys(),b=await createRequestKeys();
+  const pub=await requestPublicKey(a.publicKey,a.keyCheck),priv=await requestPrivateKey(a.privateKey,a.keyCheck);
+  await assert.rejects(requestPublicKey(b.publicKey,a.keyCheck));
+  await assert.rejects(requestPrivateKey(b.privateKey,a.keyCheck));
+  await assert.rejects(requestPrivateKey(a.publicKey,a.keyCheck));
+  const file=new File(['confidential request bytes'],'confidential request filename.txt');
+  const cipher=await encryptRequestFile(file,pub);assert.equal(cipher.size,encryptedRequestSize(file));
+  const bytes=Buffer.from(await cipher.arrayBuffer());assert.equal(bytes.subarray(0,4).toString(),'CD02');
+  assert.ok(!bytes.includes(Buffer.from(file.name)));assert.ok(!bytes.includes(Buffer.from('confidential request bytes')));
+  const result=await decryptRequestFile(bytes,priv);assert.equal(result.name,file.name);assert.equal(Buffer.from(result.data).toString(),'confidential request bytes');
+  await assert.rejects(decryptRequestFile(bytes,await requestPrivateKey(b.privateKey,b.keyCheck)));
+  for(const index of [0,5,259,260,280,bytes.length-1]){
+    const modified=Buffer.from(bytes);modified[index]^=1;await assert.rejects(decryptRequestFile(modified,priv));
+  }
+  await assert.rejects(encryptRequestFile(file,pub,cipher.size-1),/size limit/);
+});
