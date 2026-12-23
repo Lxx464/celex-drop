@@ -450,3 +450,30 @@ test('legal pages and footer appear only with operator files and only on known h
     assert.equal(status,404);
   }finally{if(local)await stop(local);rmSync(legal,{recursive:true,force:true});}
 });
+test('a reported link leads the administrator to its transfer, blocks it and deletes its files',async()=>{
+  const local=await start(true,4,true,encryptedSettings);
+  try{
+    const c=client(local),admin=await c.login();
+    const find=(token,route='/api/report',auth=admin)=>c.post(route,null,{token},local.base,auth);
+    const drop=await c.share([asFile('bad','bad.txt')]),kept=await c.share([asFile('fine','fine.txt')]);
+    const locked=await c.share([asFile('secret')],{password:'synthetic-drop-password'}),once=await c.share([asFile('once')],{oneTime:true});
+    assert.equal((await find(drop.share,'/api/report',{})).status,401);
+    assert.equal((await find(drop.share,'/api/report',{Cookie:admin.Cookie})).status,403);
+    assert.equal((await find('invalid')).status,400);assert.equal((await find('A'.repeat(drop.share.length))).status,404);
+    for(const token of [drop.share,drop.receipt,locked.share,once.share]){
+      const r=await find(token);assert.equal(r.status,200);const v=await r.json();
+      assert.equal(v.kind,'share');assert.equal(v.files,1);assert.equal(v.revoked,false);
+    }
+    assert.equal((await c.get('/api/public/share',drop.share)).status,200);
+    const removed=await (await find(drop.share,'/api/report/remove')).json();
+    assert.equal(removed.revoked,true);assert.equal(removed.files,0);
+    assert.notEqual((await c.get('/api/public/share',drop.share)).status,200);assert.notEqual((await c.download(drop.share)).status,200);
+    assert.equal((await find(drop.share,'/api/report/remove')).status,200);
+    assert.equal((await c.get('/api/public/share',kept.share)).status,200);
+    // Upload and collection link of a request belong together.
+    const request=await c.request();
+    for(const token of [request.u,request.c])assert.equal((await (await find(token)).json()).kind,'request');
+    assert.equal((await (await find(request.c,'/api/report/remove')).json()).revoked,true);
+    assert.equal((await (await find(request.u)).json()).revoked,true);
+  }finally{await stop(local);}
+});

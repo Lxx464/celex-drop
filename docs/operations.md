@@ -33,6 +33,12 @@ Anonymous uploads carry an abuse risk that the built-in limits reduce but cannot
 
 If you run the service publicly, you can add an [imprint and privacy page](legal-pages.md).
 
+### Handle an abuse report
+
+Open `/admin`, paste the reported link under **Reported link** and choose **Find transfer**. It accepts share, upload, collection and receipt links. You see the size, the creation time and whether the link still works, and **Block and delete** revokes the transfer and deletes its files. An original in private storage stays.
+
+The browser sends only the lookup part of the link. If you need to see the content, open the full link yourself. A transfer can be found until seven days after it expires. For the legal side, such as confirming the report and explaining your decision, check the rules that apply to you.
+
 ### Reverse proxy checklist
 
 - Forward to `127.0.0.1:8787` and preserve the original `Host` header. If the proxy runs in its own container, use a shared private network, because `127.0.0.1` there is not the host.
