@@ -423,7 +423,7 @@ if($('inbox-view')){
   }
 }else{
   let csrf='',state=null,grantKind='request',grantFile=null;
-  function loggedOut(){csrf='';state=null;show($('login-view'));show($('dashboard'),false);show($('logout'),false);}
+  function loggedOut(){csrf='';state=null;$('report-link').value='';$('report-result').replaceChildren();show($('login-view'));show($('dashboard'),false);show($('logout'),false);}
   function loggedIn(){show($('login-view'),false);show($('dashboard'));show($('logout'));}
   async function write(url,method='POST',data){return api(url,{method,headers:{'X-CSRF-Token':csrf,...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});}
   async function perform(fn){try{await fn();}catch(e){if(e.status===401)loggedOut();notice(e.message,true);}}
@@ -441,6 +441,18 @@ if($('inbox-view')){
   $('login-form').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const b=await api('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('password').value})});csrf=b.csrf;$('password').value='';await refresh();loggedIn();}catch(err){notice(err.message,true);}finally{button.disabled=false;}});
   $('logout').addEventListener('click',()=>perform(async()=>{await write('/api/logout');loggedOut();}));$('refresh').addEventListener('click',()=>perform(refresh));
   uploadQueue({list:$('upload-list'),input:$('files-input'),zone:$('drop-zone'),endpoint:'/api/upload',headers:()=>({'X-CSRF-Token':csrf,'X-Retention-Hours':$('retention').value}),canUpload:file=>state&&file.size>state.maxFile?'File too large.':null,after:()=>perform(refresh)});
+  // Only the lookup token leaves the browser, never the key after the dot.
+  const reportToken=()=>($('report-link').value.trim().split('#')[1]||'').split('.')[0];
+  function renderReport(r,token){
+    const state=r.revoked?'Blocked':r.expires<=Date.now()?'Expired':`until ${date(r.expires)}`;
+    const block=action('Block',()=>perform(async()=>{renderReport(await write('/api/report/block','POST',{token}),token);await refresh();notice('Transfer blocked. Its files stay until they expire.');}));
+    const remove=action('Block and delete',()=>perform(async()=>{
+      if(!confirm('Block this transfer and permanently delete its files? This cannot be undone.'))return;
+      renderReport(await write('/api/report/remove','POST',{token}),token);await refresh();notice('Transfer blocked and files deleted.');
+    }),'danger');
+    $('report-result').replaceChildren(row(r.kind==='share'?'↗':'↑',r.label,`${r.files} ${r.files===1?'file':'files'} · ${size(r.bytes)} · created ${date(r.created)} · ${state}`,[...(r.revoked?[]:[block]),...(r.files?[remove]:[])]));
+  }
+  $('report-form').addEventListener('submit',e=>{e.preventDefault();$('report-result').replaceChildren();const token=reportToken();perform(async()=>renderReport(await write('/api/report','POST',{token}),token));});
   function openGrant(kind,file){grantKind=kind;grantFile=file||null;$('protect-grant').checked=false;$('one-time-grant').checked=false;$('grant-password').value='';show($('admin-protection'),kind==='share');show($('grant-password-field'),false);$('grant-password').required=false;show($('admin-receipt'),false);$('admin-receipt-label').textContent=kind==='request'?'Private collection link':'Private transfer control link';$('open-admin-receipt').textContent=kind==='request'?'Open received files':'View receipt';$('admin-receipt-status').textContent='';$('admin-receipt-url').value='';$('open-admin-receipt').href='#';$('grant-title').textContent=kind==='request'?'Request files':'Share file';$('file-context').textContent=file?.name||'';show($('file-context'),kind==='share');show($('request-fields'),kind==='request');$('request-label').required=kind==='request';for(const id of ['request-label','max-files','max-mib'])$(id).disabled=kind!=='request';$('max-mib').max=Math.floor(state.maxEncrypted/1048576);$('max-mib').value=Math.min(32,Number($('max-mib').max));$('grant-desc').textContent=kind==='request'?'Recipients can only upload encrypted files. Keep the private collection link.':'Creates an encrypted copy of the selected file. The original remains in private storage.';show($('grant-form'));show($('link-result'),false);$('copy-status').textContent='';$('grant-dialog').showModal();}
   $('new-request').addEventListener('click',()=>openGrant('request'));$('close-dialog').addEventListener('click',()=>$('grant-dialog').close());$('finish-link').addEventListener('click',()=>$('grant-dialog').close());
   $('protect-grant').addEventListener('change',()=>{const enabled=$('protect-grant').checked;show($('grant-password-field'),enabled);$('grant-password').required=enabled;if(enabled)$('grant-password').focus();else $('grant-password').value='';});

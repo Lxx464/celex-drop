@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add "Reported link" to the administration: paste a link from an abuse report to find its transfer, block it and, if needed, delete its files.
 - Add optional imprint and privacy pages, linked in the footer of every page. The operator keeps their content in `data/legal/`, see [docs/legal-pages.md](docs/legal-pages.md). Without these files nothing changes.
 
 ## 0.7.0

@@ -96,6 +96,13 @@ try{
   const [adminReceived]=await Promise.all([adminCollection.waitForEvent('download'),adminCollection.locator('#save-local').click()]);
   assert.equal(readFileSync(await adminReceived.path(),'utf8'),'mobile upload');
   await page.locator('#refresh').click();assert.equal(await page.locator('#file-list').getByText('Mobile Test.txt',{exact:true}).count(),0);
+  // A pasted report link reaches the server without its decryption key.
+  const reportBodies=[];page.on('request',r=>{if(r.url().includes('/api/report'))reportBodies.push(r.postData());});
+  await page.locator('#report-link').fill(share);await page.locator('#report-form button').click();await page.locator('#report-result .list-row').waitFor();
+  if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-report.png'),fullPage:true});
+  page.once('dialog',d=>d.accept());await page.locator('#report-result').getByRole('button',{name:'Block and delete'}).click();await page.locator('#report-result').getByText('Blocked',{exact:false}).waitFor();
+  assert.equal(await page.locator('#report-result button').count(),0);await page.locator('#file-list').getByText('Smoke Test.txt',{exact:true}).waitFor();
+  const [reportToken,reportKey]=share.split('#')[1].split('.');assert.equal(reportBodies.length,2);assert.ok(reportKey&&reportBodies.every(b=>b.includes(reportToken)&&!b.includes(reportKey)));
   if(process.env.SCREENSHOT_DIR){await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-desktop.png'),fullPage:true});await guestPage.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-public-mobile.png'),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-dashboard-mobile.png'),fullPage:true});}
   assert.equal(await guestPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   const requestPage=await desktop.newPage();requestPage.on('pageerror',e=>errors.push(e.message));

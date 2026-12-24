@@ -355,6 +355,18 @@ function readText(f){
   try{return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(readFileSync(checkedBlob(f)));}
   catch(e){if(e instanceof HttpError)throw e;fail(400,'Text must be valid UTF-8.');}
 }
+// Resolves any link of a transfer or request, including used and revoked ones, for abuse reports.
+function reportedTransfer(secret){
+  if(!validToken(secret))fail(400,'Paste the complete link.');
+  const g=db.prepare('SELECT * FROM grants WHERE hash IN (?,?,?,?) OR id=(SELECT grant_id FROM receipts WHERE hash=?)').get(grantHash(secret),grantHash(secret,true),grantHash(secret,false,true),requestHash(secret),hash(secret));
+  if(!g)fail(404,'No transfer found. It may have expired and been deleted already.');
+  const r=publicRequestByUpload(g.id)||publicRequestByCollection(g.id);
+  const ids=r?[r.upload_id,r.collect_id]:[g.id];
+  // A link to a file in private storage never removes the original.
+  const files=db.prepare('SELECT id,bytes,created FROM files WHERE source=? ORDER BY created,id').all('inbox:'+(r?r.upload_id:g.id));
+  return {ids,files,view:{kind:r?'request':'share',label:g.label,created:g.created,expires:g.expires,
+    revoked:ids.every(id=>db.prepare('SELECT revoked FROM grants WHERE id=?').get(id).revoked===1),files:files.length,bytes:files.reduce((n,f)=>n+f.bytes,0)}};
+}
 function activeGrantCount() {return db.prepare('SELECT COUNT(*) AS n FROM grants WHERE expires>? AND revoked=0').get(now()).n;}
 function checkedBlob(f) {
   if(!f) fail(404,'File unavailable.');
@@ -624,6 +636,16 @@ const server=http.createServer(async(req,res)=>{
     if(method==='POST'&&p==='/api/logout') {const a=adminWrite(req);sessions.delete(a.key);setCookie(res,'',0);return json(res,200,{ok:true});}
     if(method==='POST'&&p==='/api/upload') {adminWrite(req);return json(res,201,await upload(req));}
     if(method==='DELETE'&&p.startsWith('/api/file/')) {adminWrite(req);const f=getFile(p.slice('/api/file/'.length));if(!f)fail(404,'File unavailable.');removeFile(f.id);return json(res,200,{ok:true});}
+    if(method==='POST'&&['/api/report','/api/report/block','/api/report/remove'].includes(p)) {
+      adminWrite(req);const secret=(await bodyJson(req)).token,found=reportedTransfer(secret);
+      if(p==='/api/report')return json(res,200,found.view);
+      for(const id of found.ids)db.prepare('UPDATE grants SET revoked=1 WHERE id=?').run(id);
+      if(p==='/api/report/remove'&&found.files.length){
+        for(const {id} of found.files)removeFile(id);
+        for(const id of found.ids)db.prepare('UPDATE transfer_options SET deleted=1 WHERE grant_id=?').run(id);
+      }
+      return json(res,200,reportedTransfer(secret).view);
+    }
     if(method==='POST'&&p==='/api/grants') {adminWrite(req);fail(410,'Create an encrypted transfer or request instead.');}
     if(method==='DELETE'&&p.startsWith('/api/grant/')) {adminWrite(req);const id=p.slice('/api/grant/'.length);if(!idPattern.test(id))fail(404,'Link not found.');const result=db.prepare('UPDATE grants SET revoked=1 WHERE id=?').run(id);if(!result.changes)fail(404,'Link not found.');return json(res,200,{ok:true});}
     fail(404,'Not found.');
