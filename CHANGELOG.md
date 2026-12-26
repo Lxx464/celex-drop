@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Follow the reader's device settings, per Apple's Human Interface Guidelines and Celex Design 1.3.0: text grows with the size set in the browser, increased contrast strengthens text and lines, and fields no longer make iPhones zoom in.
+- Show one prominent button at a time: "Choose files" steps back once files are selected, and the selected mode is no longer lime.
 - Add "Reported link" to the administration: paste a link from an abuse report to find its transfer, block it and, if needed, delete its files.
 - Add optional imprint and privacy pages, linked in the footer of every page. The operator keeps their content in `data/legal/`, see [docs/legal-pages.md](docs/legal-pages.md). Without these files nothing changes.
 

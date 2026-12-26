@@ -51,12 +51,54 @@ async function checkLayout(page,state,controls){
   await page.setViewportSize(viewport);
   await page.emulateMedia(originalMedia);
 }
+/** The reader's own device settings: larger browser text, a touch screen and increased contrast. */
+async function checkDeviceSettings(url, ready, prepare = async () => {}) {
+  const large = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox', '--blink-settings=defaultFontSize=24'] });
+  try {
+    const context = await large.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(url);
+    await page.locator(ready).first().waitFor();
+    await prepare(page);
+    const report = await page.evaluate(() => {
+      const shown = [...document.querySelectorAll('body *')].filter((el) => el.getBoundingClientRect().width && !el.closest('svg'));
+      const size = (el) => parseFloat(getComputedStyle(el).fontSize);
+      return {
+        body: size(document.body),
+        // innerWidth grows with the content on phones, so compare with the screen.
+        fits: document.documentElement.scrollWidth <= screen.width,
+        // 11px at the usual text size of 16px is 16.5px here.
+        small: shown.filter((el) => [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()) && size(el) < 16.4).map((el) => el.outerHTML.slice(0, 80)),
+      };
+    });
+    assert.deepEqual(report, { body: 22.5, fits: true, small: [] }, 'Text follows the size set in the browser');
+  } finally { await large.close(); }
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.goto(url);
+  await page.locator(ready).first().waitFor();
+  await prepare(page);
+  // iPhone browsers zoom into fields whose text is smaller than 16px.
+  const fields = await page.evaluate(() => [...document.querySelectorAll('select, textarea, input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color])')].filter((el) => parseFloat(getComputedStyle(el).fontSize) < 16).map((el) => el.outerHTML.slice(0, 80)));
+  assert.deepEqual(fields, [], 'Fields on touch screens use at least 16px');
+  for (const colorScheme of ['dark', 'light']) {
+    const line = async (contrast) => {
+      await page.emulateMedia({ colorScheme, contrast });
+      return page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--line').trim());
+    };
+    assert.notEqual(await line('more'), await line('no-preference'), `Increased contrast strengthens lines, ${colorScheme}`);
+  }
+  await context.close();
+}
 try{
   for(let i=0;i<80;i++){try{if((await fetch(base+'/health')).ok)break;}catch{}await new Promise(r=>setTimeout(r,25));}
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox']});
   const desktop=await browser.newContext({viewport:{width:1440,height:900},colorScheme:'dark',acceptDownloads:true});const page=await desktop.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base);await page.locator('#inbox-files').waitFor({state:'attached'});await page.getByText('Max.',{exact:false}).first().waitFor();await checkBrand(page);
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'celex-inbox-desktop.png'),fullPage:true});
+  await checkDeviceSettings(base,'#start-transfer',async device=>{await device.locator('#inbox-files').setInputFiles({name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('notes')});await device.locator('#selected-files').waitFor();});
   await checkLayout(page,'send',['#inbox-drop .primary','#paste-files','#transfer-hours','#start-transfer']);
   const longName='very-long-file-name-'.repeat(9)+'report.txt';
   await page.locator('#inbox-files').setInputFiles({name:longName,mimeType:'text/plain',buffer:Buffer.from('layout fixture')});
