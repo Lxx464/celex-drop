@@ -66,7 +66,8 @@ async function checkDeviceSettings(url, ready, prepare = async () => {}) {
       const size = (el) => parseFloat(getComputedStyle(el).fontSize);
       return {
         body: size(document.body),
-        fits: document.documentElement.scrollWidth <= innerWidth,
+        // innerWidth grows with the content on phones, so compare with the screen.
+        fits: document.documentElement.scrollWidth <= screen.width,
         // 11px at the usual text size of 16px is 16.5px here.
         small: shown.filter((el) => [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()) && size(el) < 16.4).map((el) => el.outerHTML.slice(0, 80)),
       };
