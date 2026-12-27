@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Follow the reader's device settings, per Apple's Human Interface Guidelines and Celex Design 1.3.0: text grows with the size set in the browser, increased contrast strengthens text and lines, and fields no longer make iPhones zoom in.
+- Follow Celex Design 1.4.0: large surfaces get the smoother corner Apple uses in browsers that can draw it (Chrome and Edge for now), and every button reacts while it is pressed.
 - Match the corners of the Files, Text and Request switch to its buttons, so the selected one no longer sticks out of the frame.
 - Show one prominent button at a time: "Choose files" steps back once files are selected, and the selected mode is no longer lime.
 - Add "Reported link" to the administration: paste a link from an abuse report to find its transfer, block it and, if needed, delete its files.
