@@ -128,7 +128,7 @@ dialog::backdrop { background: #000b; }
 .heading-copy { min-width: 0; }
 .heading-copy p { margin-top: var(--space-2); font-size: .875rem; }
 .public-main h1 { font-size: 2.25rem; }
-.mode-switch { display: inline-flex; flex-shrink: 0; gap: var(--space-1); background: var(--surface); border: 1px solid var(--line-hard); padding: var(--space-1); border-radius: var(--r-pill); }
+.mode-switch { display: inline-flex; flex-shrink: 0; gap: var(--space-1); background: var(--surface); border: 1px solid var(--line-hard); padding: var(--space-1); border-radius: var(--r-lg); }
 .mode-switch button { min-height: 44px; border-color: transparent; padding: var(--space-2) var(--space-4); }
 /* A selected mode is a state, not the prominent action, so it stays neutral. */
 .mode-switch button[aria-pressed=true] { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 700; }
