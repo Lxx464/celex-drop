@@ -1,6 +1,6 @@
 # Celex Drop
 
-[![Tests](https://github.com/Lxx464/celex-drop/actions/workflows/test.yml/badge.svg)](https://github.com/Lxx464/celex-drop/actions/workflows/test.yml) [Deutsch](README.de.md)
+[![Tests](https://github.com/Lxx464/celex-drop/actions/workflows/test.yml/badge.svg)](https://github.com/Lxx464/celex-drop/actions/workflows/test.yml)
 
 ![Three screens of Celex Drop: choose files, share the link, download the files](docs/images/hero.png)
 
@@ -8,7 +8,7 @@ Celex Drop is a small file sharing service. You pick files, get one link and sen
 
 **[Open Celex Drop](https://drop.celexstrategy.com)** and use it right away, or [host it yourself](#host-it-yourself).
 
-On your own server or NAS it runs as a single Docker container with Node.js and SQLite. There are no npm runtime dependencies, no external database and no cloud service.
+On your own server or NAS it runs as a single Docker container with Node.js and SQLite. There are no npm runtime dependencies, no external database and no cloud service. The interface is in English.
 
 > [!NOTE]
 > Early release. The code has not been independently security-audited, and there is no malware scanner. See the [changelog](CHANGELOG.md) for the current version.
